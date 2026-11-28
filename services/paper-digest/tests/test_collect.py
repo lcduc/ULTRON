@@ -67,8 +67,9 @@ class CollectTests(unittest.TestCase):
     def run_collect(self, get=None, post=None, cfg=None):
         get = get or fake_get()
         post = post or (lambda *a, **k: Resp(js=S2))
+        self.run = FakeRun()
         with mock.patch.object(collect.requests, "get", get), mock.patch.object(collect.requests, "post", post):
-            return collect.collect(FakeRun(), cfg or CFG, self.hist, date(2026, 11, 24))
+            return collect.collect(self.run, cfg or CFG, self.hist, date(2026, 11, 24))
 
     def test_parse_feed(self):
         p = collect.parse_arxiv_feed(ARXIV_XML)[0]
@@ -80,6 +81,8 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(p["pdf_url"], "https://arxiv.org/pdf/2611.00001v2")
         self.assertEqual(p["html_url"], "https://arxiv.org/html/2611.00001")
         self.assertEqual(p["comment"], "Accepted to CoRL 2026")
+        self.assertEqual(p["affiliations"], ["Physical Intelligence"])
+        self.assertEqual(collect.parse_arxiv_feed(ARXIV_XML)[1]["affiliations"], [])
 
     def test_window_merge_prefilter_and_labs(self):
         papers, notes = self.run_collect()
@@ -111,7 +114,28 @@ class CollectTests(unittest.TestCase):
     def test_hf_failure_is_a_note(self):
         papers, notes = self.run_collect(get=fake_get(hf_status=503))
         self.assertIn("Hugging Face Daily Papers unavailable", notes)
-        self.assertEqual({p["id"] for p in papers}, {"arxiv:2611.00001", "arxiv:2611.00003"})
+        self.assertEqual({p["id"] for p in papers}, {"arxiv:2611.00001"})   # 00003 has no outside signal now
+
+    def test_gate1_drops_papers_without_outside_signal(self):
+        papers, _ = self.run_collect(get=fake_get(hf=[]))
+        ids = {p["id"] for p in papers}
+        self.assertEqual(ids, {"arxiv:2611.00001"})          # lab from the affiliation; 00003 has nothing
+        gate = [kw for step, kw in self.run.steps if step == "collect.gate1"][0]
+        self.assertEqual((gate["before"], gate["after"]), (2, 1))
+        self.assertFalse(self.hist.seen("arxiv:2611.00003"))   # not recorded: it can come back via Hugging Face later
+
+    def test_gate1_keeps_hf_lab_and_queue(self):
+        has = collect.has_outside_signal
+        self.assertTrue(has({"sources": ["arxiv", "hf"], "labs": []}))
+        self.assertTrue(has({"sources": ["arxiv"], "labs": ["NVIDIA"]}))
+        self.assertTrue(has({"sources": ["arxiv", "queue"], "labs": []}))
+        self.assertFalse(has({"sources": ["arxiv"], "labs": []}))
+
+    def test_gate1_paper_returns_when_hf_lists_it(self):
+        papers, _ = self.run_collect(get=fake_get(hf=[]))
+        self.assertNotIn("arxiv:2611.00003", {p["id"] for p in papers})
+        papers, _ = self.run_collect()
+        self.assertIn("arxiv:2611.00003", {p["id"] for p in papers})
 
     def test_s2_429_skipped(self):
         papers, notes = self.run_collect(post=lambda *a, **k: Resp(status=429))
@@ -132,16 +156,20 @@ class CollectTests(unittest.TestCase):
         self.assertTrue(papers)
         self.assertTrue(any("Semantic Scholar" in n for n in notes))
 
-    def test_weekend_adds_runners_up(self):
-        self.hist.add({"id": "arxiv:2611.00009", "arxiv_id": "2611.00009", "title": "Runner", "abstract": "robot",
-                       "level": "runner_up", "total": 11, "sources": ["arxiv"], "authors": [], "categories": []},
-                      date.today())
-        papers, notes = self.run_collect(get=fake_get(arxiv_text=EMPTY_FEED, hf=[]))
-        got = [p for p in papers if p["id"] == "arxiv:2611.00009"]
-        self.assertEqual(len(got), 1)
-        self.assertTrue(any("runner-up" in n for n in notes))
-        self.assertNotIn("level", got[0])
-        self.assertNotIn("_ru", got[0])
+    def test_no_listing_gives_only_hf_papers(self):
+        papers, notes = self.run_collect(get=fake_get(arxiv_text=EMPTY_FEED))
+        self.assertEqual({p["id"] for p in papers}, {"arxiv:2611.00003", "arxiv:2611.00005"})
+        self.assertFalse(any("runner-up" in n for n in notes))
+
+    def test_disabled_topic_is_not_matched(self):
+        cfg = {**CFG, "topics": {"genai": CFG["topics"]["genai"],
+                                 "robotics": {**CFG["topics"]["robotics"], "enabled": False}}}
+        self.assertEqual(list(collect.topic_matchers(cfg)), ["genai"])
+        self.assertEqual(list(collect.topic_matchers(CFG)), ["genai", "robotics"])
+        papers, _ = self.run_collect(cfg=cfg)
+        by_id = {p["id"]: p for p in papers}
+        self.assertNotIn("arxiv:2611.00001", by_id)    # robotics keywords are off: the prefilter drops it
+        self.assertEqual(by_id["arxiv:2611.00003"]["topics"], ["genai"])
 
     def test_keyword_matching_is_wordish(self):
         m = collect.topic_matchers(CFG)
@@ -159,10 +187,36 @@ class CollectTests(unittest.TestCase):
         labs = ["Meta", "Qwen", "Stanford"]
 
         def f(text):
-            return collect.match_labs({"abstract": text, "comment": "", "authors": []}, labs)
+            return collect.match_labs({"abstract": "", "comment": text, "authors": []}, labs)
         self.assertEqual(f("meta-learning is neat"), [])
         self.assertEqual(f("We fine-tune Qwen3-VL"), [])
         self.assertEqual(f("From Stanford and Meta AI"), ["Meta", "Stanford"])
+
+    def test_labs_need_affiliation_evidence(self):
+        labs = ["Meta", "Qwen", "OpenAI", "NVIDIA"]
+
+        def f(**kw):
+            return collect.match_labs({"abstract": "", "comment": "", "authors": [], "affiliations": [], **kw}, labs)
+        self.assertEqual(f(abstract="We fine-tune Qwen on our data."), [])
+        self.assertEqual(f(abstract="Unlike OpenAI's o1, our model is open. Meta and NVIDIA did X."), [])
+        self.assertEqual(f(authors=["Jane Meta", "OpenAI Fan"]), [])
+        self.assertEqual(f(affiliations=["NVIDIA Research", "University of Oslo"]), ["NVIDIA"])
+        self.assertEqual(f(comment="Work done at Meta"), ["Meta"])
+        self.assertEqual(f(_org="Qwen Alibaba"), ["Qwen"])
+        self.assertEqual(f(affiliations=["Qwen3 team"]), [])
+
+    def test_mentioning_a_lab_in_the_abstract_is_not_a_lab(self):
+        feed = ARXIV_XML.replace("Work done at Physical Intelligence.", "We fine-tune Qwen and beat OpenAI.")
+        feed = feed.replace("<arxiv:affiliation>Physical Intelligence</arxiv:affiliation>", "")
+        papers, _ = self.run_collect(get=fake_get(arxiv_text=feed))
+        self.assertNotIn("arxiv:2611.00001", {p["id"] for p in papers})   # no lab, not on HF: dropped by gate 1
+
+    def test_hf_only_paper_gets_affiliations_from_arxiv(self):
+        one = ARXIV_XML.replace("2611.00002", "2611.00005").replace(
+            "<name>Grace Hopper</name>", "<name>Grace Hopper</name><arxiv:affiliation>NVIDIA</arxiv:affiliation>")
+        papers, _ = self.run_collect(get=fake_get(arxiv_text=one))
+        ids = {p["id"]: p for p in papers}
+        self.assertEqual(ids["arxiv:2611.00005"]["labs"], ["NVIDIA"])
 
     def test_paper_from_url_arxiv(self):
         one = ARXIV_XML.replace("2611.00002", "2611.00001")
@@ -190,6 +244,88 @@ class CollectTests(unittest.TestCase):
         for u, want in [("https://arxiv.org/abs/2611.12345v2", "2611.12345"), ("http://arxiv.org/html/2611.1234", "2611.1234"),
                         ("https://arxiv.org/pdf/cs/0112017", "cs/0112017")]:
             self.assertEqual(collect.ARXIV_URL_RE.search(u).group(1), want)
+
+
+class WaitingTests(unittest.TestCase):
+    TODAY = date(2026, 11, 25)
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.hist = History(Path(self.tmp.name) / "h.db")
+        self.addCleanup(self.tmp.cleanup)
+        self.cfg = {"min_hf_upvotes": 20, "wait_nights": 3}
+
+    def add(self, pid, night, votes=5, level="waiting"):
+        aid = pid.split(":")[1]
+        self.hist.add({"id": pid, "arxiv_id": aid, "title": f"T {pid}", "level": level, "total": 10.0,
+                       "hf_upvotes": votes, "scores": {"foundational": 2}, "track": "genai", "relevant": True,
+                       "one_liner": "o", "why": "w", "number": None}, night)
+
+    def hf(self, votes_by_id, fail=()):
+        def get(url, **kw):
+            aid = url.rsplit("/", 1)[1]
+            if aid in fail:
+                raise collect.requests.ConnectionError("down")
+            return Resp(js={"title": "T", "summary": "s", "upvotes": votes_by_id[aid]})
+        return mock.patch.object(collect.requests, "get", get)
+
+    def recheck(self, votes, fail=(), write=True):
+        run = FakeRun()
+        with self.hf(votes, fail):
+            out = collect.recheck_waiting(run, self.cfg, self.hist, self.TODAY, write=write)
+        return out, run
+
+    def test_promotion_keeps_stored_scores(self):
+        self.add("arxiv:2611.00001", "2026-11-24", votes=5)
+        (promoted, waiting), run = self.recheck({"2611.00001": 25})
+        self.assertEqual([p["id"] for p in promoted], ["arxiv:2611.00001"])
+        self.assertEqual(waiting, [])
+        p = promoted[0]
+        self.assertEqual(p["scores"], {"foundational": 2})
+        self.assertEqual(p["hf_upvotes"], 25)
+        for k in ("level", "number", "digest_date"):
+            self.assertNotIn(k, p)
+        step = [kw for s, kw in run.steps if s == "collect.waiting"][0]
+        self.assertEqual((step["checked"], step["promoted"], step["expired"]), (1, 1, 0))
+
+    def test_still_waiting_updates_votes(self):
+        self.add("arxiv:2611.00001", "2026-11-24", votes=5)
+        (promoted, waiting), _ = self.recheck({"2611.00001": 12})
+        self.assertEqual(promoted, [])
+        self.assertEqual(len(waiting), 1)
+        self.assertEqual(self.hist.get("arxiv:2611.00001")["hf_upvotes"], 12)
+        self.assertEqual(self.hist.waiting_since("2026-11-22")[0]["id"], "arxiv:2611.00001")
+
+    def test_expiry_after_wait_nights(self):
+        self.add("arxiv:2611.00001", "2026-11-22")      # exactly 3 nights ago: still inside the window
+        self.add("arxiv:2611.00002", "2026-11-21")      # 4 nights ago: past it
+        (promoted, waiting), run = self.recheck({"2611.00001": 3, "2611.00002": 99})
+        self.assertEqual(promoted, [])                  # the expired one is not even considered
+        self.assertEqual([p["id"] for p in waiting], ["arxiv:2611.00001"])
+        self.assertEqual(self.hist.get("arxiv:2611.00002")["level"], "skip")
+        self.assertEqual(self.hist.get("arxiv:2611.00001")["level"], "waiting")
+        self.assertEqual([kw for s, kw in run.steps if s == "collect.waiting"][0]["expired"], 1)
+        self.assertTrue(self.hist.seen("arxiv:2611.00002"))   # never re-collected as new
+
+    def test_network_failure_keeps_waiting(self):
+        self.add("arxiv:2611.00001", "2026-11-24")
+        (promoted, waiting), _ = self.recheck({}, fail={"2611.00001"})
+        self.assertEqual(promoted, [])
+        self.assertEqual(len(waiting), 1)
+        self.assertEqual(self.hist.get("arxiv:2611.00001")["level"], "waiting")
+        with mock.patch.object(collect.requests, "get", lambda *a, **k: Resp(status=503)):
+            promoted, waiting = collect.recheck_waiting(FakeRun(), self.cfg, self.hist, self.TODAY)
+        self.assertEqual((promoted, len(waiting)), ([], 1))
+
+    def test_dry_run_writes_nothing(self):
+        self.add("arxiv:2611.00002", "2026-11-21")
+        self.recheck({}, write=False)
+        self.assertEqual(self.hist.get("arxiv:2611.00002")["level"], "waiting")
+
+    def test_other_levels_ignored(self):
+        self.add("arxiv:2611.00001", "2026-11-24", level="skip")
+        (promoted, waiting), _ = self.recheck({"2611.00001": 99})
+        self.assertEqual((promoted, waiting), ([], []))
 
 
 if __name__ == "__main__":

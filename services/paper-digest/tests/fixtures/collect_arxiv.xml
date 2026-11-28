@@ -11,7 +11,7 @@
     <category term="cs.LG" scheme="http://arxiv.org/schemas/atom"/>
     <published>2026-11-23T16:10:14Z</published>
     <arxiv:comment>Accepted to CoRL 2026</arxiv:comment>
-    <author><name>Ada Lovelace</name></author>
+    <author><name>Ada Lovelace</name><arxiv:affiliation>Physical Intelligence</arxiv:affiliation></author>
     <author><name>Alan Turing</name></author>
   </entry>
   <entry>

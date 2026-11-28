@@ -71,17 +71,34 @@ class HistoryTests(unittest.TestCase):
         self.assertIsNone(self.h.queue_next())
         self.h.queue_done(q1, False, "no full text")
 
-    def test_runners_up(self):
-        today = date.today()
-        self.h.add(scored("r1", level="runner_up", total=10), today)
-        self.h.add(scored("r2", level="runner_up", total=12), today)
-        self.h.add(scored("old", level="runner_up", total=15), date(2020, 1, 1))
-        self.h.add(scored("shown", level="brief"), today)
-        ru = self.h.runners_up(7)
-        self.assertEqual([p["id"] for p in ru], ["r2", "r1"])
-        self.assertNotIn("scores", ru[0])
-        self.assertNotIn("level", ru[0])
-        self.assertEqual(ru[0]["abstract"], "abs")
+    def test_waiting_since(self):
+        self.h.add(scored("w1", level="waiting", total=10), "2026-11-24")
+        self.h.add(scored("w2", level="waiting", total=12), "2026-11-24")
+        self.h.add(scored("old", level="waiting", total=15), "2026-11-10")
+        self.h.add(scored("shown", level="brief"), "2026-11-24")
+        got = self.h.waiting_since("2026-11-20")
+        self.assertEqual([p["id"] for p in got], ["w2", "w1"])
+        self.assertEqual(got[0]["digest_date"], "2026-11-24")
+        self.assertEqual(got[0]["scores"], {"career_fit": 1})
+        self.assertEqual(self.h.waiting_since(date(2026, 11, 25)), [])
+
+    def test_update_paper(self):
+        self.h.add(scored("a", level="waiting"), "2026-11-20")
+        self.h.update_paper("a", hf_upvotes=33)
+        self.assertEqual(self.h.get("a")["hf_upvotes"], 33)
+        self.h.update_paper("a", level="brief", digest_date="2026-11-25")
+        rec = self.h.get("a")
+        self.assertEqual((rec["level"], rec["digest_date"]), ("brief", "2026-11-25"))
+        self.assertEqual(self.h.waiting_since("2026-11-01"), [])
+        self.h.update_paper("missing", level="skip")      # no error
+
+    def test_expire_waiting(self):
+        self.h.add(scored("old", level="waiting"), "2026-11-10")
+        self.h.add(scored("new", level="waiting"), "2026-11-24")
+        self.assertEqual(self.h.expire_waiting("2026-11-22"), 1)
+        self.assertEqual(self.h.get("old")["level"], "skip")
+        self.assertEqual(self.h.get("new")["level"], "waiting")
+        self.assertTrue(self.h.seen("old"))
 
     def test_threads(self):
         errs = []

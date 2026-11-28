@@ -3,7 +3,7 @@
 import json
 import sqlite3
 import threading
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import engine
@@ -24,10 +24,6 @@ CREATE TABLE IF NOT EXISTS queue (
   id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT, source TEXT, status TEXT DEFAULT 'new',
   note TEXT, added TEXT, finished TEXT);
 """
-
-# keys that score()/select() add to a Paper
-_SCORE_KEYS = ("scores", "track", "one_liner", "why", "total", "level", "number", "runner_up", "fallback")
-
 
 def _now() -> str:
     return datetime.now().isoformat(timespec="seconds")
@@ -106,20 +102,46 @@ class History:
                             (_day(digest_date), int(number))).fetchone()
         return row["id"] if row else None
 
-    def runners_up(self, days: int = 7) -> list[dict]:
-        """Papers that lost only on budget in the last `days` days, as plain Papers (scores removed),
-        best total first. They stay in the table; a later add() replaces the row."""
-        since = (date.today() - timedelta(days=days)).isoformat()
+    def waiting_since(self, since) -> list[dict]:
+        """Papers with level 'waiting' stored on or after `since` (date or 'YYYY-MM-DD'), as stored (scores kept),
+        newest night first; each has 'digest_date' set."""
         with self._lock, self._conn() as c:
-            rows = c.execute("SELECT data FROM papers WHERE level='runner_up' AND digest_date>=?"
-                             " ORDER BY total DESC", (since,)).fetchall()
+            rows = c.execute("SELECT data, digest_date FROM papers WHERE level='waiting' AND digest_date>=?"
+                             " ORDER BY digest_date DESC, total DESC", (_day(since),)).fetchall()
         out = []
         for r in rows:
             p = json.loads(r["data"])
-            for k in _SCORE_KEYS:
-                p.pop(k, None)
+            p["digest_date"] = r["digest_date"]
             out.append(p)
         return out
+
+    def update_paper(self, paper_id: str, level=None, digest_date=None, hf_upvotes=None) -> None:
+        """Change the level, night or Hugging Face upvotes of a stored paper (the stored data is kept in step)."""
+        with self._lock, self._conn() as c:
+            row = c.execute("SELECT data FROM papers WHERE id=?", (paper_id,)).fetchone()
+            if not row:
+                return
+            data = json.loads(row["data"])
+            if level is not None:
+                data["level"] = level
+                c.execute("UPDATE papers SET level=? WHERE id=?", (level, paper_id))
+            if digest_date is not None:
+                c.execute("UPDATE papers SET digest_date=? WHERE id=?", (_day(digest_date), paper_id))
+            if hf_upvotes is not None:
+                data["hf_upvotes"] = int(hf_upvotes)
+            c.execute("UPDATE papers SET data=? WHERE id=?", (json.dumps(data, ensure_ascii=False), paper_id))
+
+    def expire_waiting(self, since) -> int:
+        """Waiting papers stored before `since` get level 'skip' (their window has passed). Returns how many."""
+        with self._lock, self._conn() as c:
+            rows = c.execute("SELECT id, data FROM papers WHERE level='waiting' AND digest_date<?",
+                             (_day(since),)).fetchall()
+            for r in rows:
+                data = json.loads(r["data"])
+                data["level"] = "skip"
+                c.execute("UPDATE papers SET level='skip', data=? WHERE id=?",
+                          (json.dumps(data, ensure_ascii=False), r["id"]))
+        return len(rows)
 
     # ---- feedback
     def feedback_add(self, paper_id: str, level: str, source: str = "reply") -> None:

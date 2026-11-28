@@ -26,13 +26,17 @@ model_wait_minutes: 20
 model_timeout_seconds: 600
 
 # ---------------------------------------------------------------- sources
-arxiv_categories: [cs.RO, cs.CL, cs.LG, cs.AI, cs.CV, cs.IR, cs.MA, cs.SD, eess.AS, eess.SY]
+# GenAI only. To bring robotics back: add cs.RO etc. here, set `enabled: true` on its topic and add it to `tracks`.
+arxiv_categories: [cs.CL, cs.IR, cs.LG, cs.AI]
 arxiv_max_results: 2000          # per run, across categories
 hf_daily_papers: true
 semantic_scholar: true
 user_agent: "ultron-paper-digest/1.0"
 
-# Watched labs: matched against authors' affiliations, the comment field and the abstract.
+# Watched labs: matched only against real affiliation evidence: the Hugging Face organisation, the arXiv comment
+# field and arXiv author affiliations. Not the abstract or author names (a paper that only uses Qwen is not from Qwen).
+# Gate 1 (before the model): a paper is a candidate only if it is on Hugging Face Daily Papers, has a watched lab,
+# or came from the link queue.
 labs:
   - Physical Intelligence
   - Google DeepMind
@@ -63,12 +67,14 @@ topics:
                diffusion, text-to-image, text-to-video, video generation, image generation, speech, TTS,
                text-to-speech, ASR, speech recognition, voice, multimodal, vision-language, VLM]
   robotics:
+    enabled: false         # off: GenAI only (see arxiv_categories and tracks); true brings it back
     label: Robotics
     keywords: [robot, robotic, manipulation, grasp, locomotion, humanoid, embodied, policy learning,
                imitation learning, behavior cloning, vision-language-action, VLA, sim-to-real, sim2real,
                teleoperation, dexterous, navigation, world model, reinforcement learning, diffusion policy,
                action chunking, quadruped, mobile manipulation, autonomous driving, drone, UAV, LeRobot]
   mechatronics:
+    enabled: false
     label: Mechatronics
     keywords: [actuator, motor control, PID, servo, kinematics, dynamics, control system, MPC,
                model predictive control, soft robot, gripper design, sensor fusion, embedded]
@@ -91,22 +97,19 @@ profile: >
   Has no robotics background yet; may buy a LeRobot SO-101 arm. Local hardware: one 12 GB GPU, 32 GB RAM.
 
 # ---------------------------------------------------------------- scoring and selection
+# Flow: gate 1 (outside signal, in collect) -> model scores each paper -> gate 2 (relevant, foundational, track)
+# -> signal threshold (votes or lab, else the paper waits) -> at most max_overviews + max_one_liners shown.
+# A night with nothing to show is silent: no digest chat and no push.
 score_batch: 10
-max_scored: 300           # at most this many papers go to the model; the rest are pre-ranked out by code
-weights: {career_fit: 2.0, expert_expectation: 1.5, foundational: 1.5, impact: 1.0, evidence: 0.75, applicability: 0.75}
-deep_gate: {foundational: 3, career_fit: 2}   # a Deep read needs both (plan 4.2)
-max_deep_per_night: 4
-min_total_overview: 9.0      # weighted total needed for an Overview
-min_total_brief: 5.0         # below this: skip
-capped_tracks: [other_ai, mechatronics]   # Brief at most...
-capped_tracks_overview_total: 13.0        # ...unless the total reaches this
-track_balance: [genai, robotics]          # alternate these when totals are close
-balance_margin: 1.0
-budget_minutes: 90
-minutes_per_level: {deep: 25, overview: 5, brief: 0.5}
-max_briefs: 25
-brief_reserve_minutes: 10    # part of the budget kept for Briefs (about 20 one-liners)
-show_scores: true            # calibration period: scores shown in the digest
+max_scored: 300           # safety cap: at most this many papers go to the model; the rest are pre-ranked out by code
+weights: {career_fit: 2.0, expert_expectation: 1.5, foundational: 1.5, impact: 1.0, applicability: 0.75}   # ranking only
+tracks: [genai]           # only papers the model puts in these tracks can be shown (genai, robotics, other_ai, mechatronics)
+min_foundational: 2       # gate 2: the model must also say `relevant`, and foundational must be at least this
+min_hf_upvotes: 20        # a relevant paper needs this many Hugging Face votes, or a watched lab, or a pasted link...
+wait_nights: 3            # ...otherwise it waits this many nights for votes (re-checked nightly), then is skipped
+max_overviews: 3          # at most this many Overviews a night
+max_one_liners: 3         # then at most this many Briefs; a pool above max_overviews goes through one final model round
+show_scores: true         # calibration period: scores shown in the digest
 
 # ---------------------------------------------------------------- reports
 deep_chunk_tokens: 6000

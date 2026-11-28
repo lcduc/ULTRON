@@ -26,7 +26,7 @@ CFG = {"timezone": "Asia/Ho_Chi_Minh", "run_at": "02:00", "hard_stop": "05:45", 
        "quiet_start": "05:45", "quiet_end": "06:15", "show_scores": True, "chat_folder": "Papers",
        "digest_title": "Papers · {date:%a %d %b}", "deep_title": "Paper · {short_title}", "model": "ultron",
        "drive_save_levels": ["deep", "overview"], "hf_daily_papers": True, "semantic_scholar": True}
-SC = {"career_fit": 3, "expert_expectation": 2, "foundational": 3, "impact": 2, "evidence": 2, "applicability": 1}
+SC = {"career_fit": 3, "expert_expectation": 2, "foundational": 3, "impact": 2, "applicability": 1}
 
 
 def paper(i, level, track="genai", **kw):
@@ -58,11 +58,21 @@ class FakeHistory:
     def queue_done(self, qid, ok, note): FakeHistory.log.append(("done", qid, ok, note))
 
 
-def install_fakes(selected, deep_fail=(), over_fail=()):
+SELECT_ARGS: list = []
+
+
+def install_fakes(selected, deep_fail=(), over_fail=(), promoted=(), waiting=()):
     FakeHistory.log, FakeHistory.papers = [], {}
+    SELECT_ARGS.clear()
+
+    def select(run, c, s, promoted=()):
+        SELECT_ARGS.append((list(s), list(promoted)))
+        return [dict(x) for x in list(s) + list(promoted)]
+
     collect = types.SimpleNamespace(collect=lambda run, c, h, today: list(selected),
+                                    recheck_waiting=lambda run, c, h, today, write=True: (list(promoted), list(waiting)),
                                     paper_from_url=lambda url: paper(9, "deep", url=url))
-    score = types.SimpleNamespace(score=lambda run, c, p, h: p, select=lambda c, s: [dict(x) for x in s])
+    score = types.SimpleNamespace(score=lambda run, c, p, h: p, select=select)
 
     def deep_read(run, c, p, h):
         if p["id"] in deep_fail:
@@ -96,7 +106,7 @@ class ComposeTests(unittest.TestCase):
 
     def test_scores_line(self):
         self.assertEqual(digest.scores_line(paper(1, "deep")),
-                         "scores: fit 3 · expert 2 · found 3 · impact 2 · evid 2 · apply 1 = 14.5")
+                         "scores: fit 3 · expert 2 · found 3 · impact 2 · apply 1 = 14.5")
 
     def test_compose_sections(self):
         items = [paper(1, "deep"), paper(2, "overview"), paper(3, "brief"), paper(4, "brief", track="robotics")]
@@ -219,6 +229,40 @@ class NightlyTests(unittest.TestCase):
                                       opts=digest.Opts(no_deep=True))
         self.assertEqual(res["counts"], {"deep": 0, "overview": 1, "brief": 0})
 
+    def test_silent_night_no_chat_no_push(self):
+        sel = [paper(1, "skip"), paper(2, "waiting"), paper(3, "skip")]
+        res, created, drive = self.run_it(sel, datetime(2026, 11, 25, 2, 0, tzinfo=TZ))
+        self.assertEqual(created, [])
+        self.assertIsNone(res["push"])
+        self.assertIsNone(res["digest_chat_id"])
+        self.assertEqual(res["counts"], {"deep": 0, "overview": 0, "brief": 0})
+        log = FakeHistory.log           # everything scored is still remembered, so nothing repeats
+        self.assertIn(("add", "arxiv:2511.00001", "skip"), log)
+        self.assertIn(("add", "arxiv:2511.00002", "waiting"), log)
+        self.assertIn(("add", "arxiv:2511.00003", "skip"), log)
+        drive.upload_pdf.assert_not_called()
+
+    def test_nothing_collected_is_silent(self):
+        res, created, _ = self.run_it([], datetime(2026, 11, 25, 2, 0, tzinfo=TZ))
+        self.assertEqual(created, [])
+        self.assertIsNone(res["push"])
+
+    def test_waiting_line_on_non_empty_night(self):
+        sel = [paper(1, "overview"), paper(2, "waiting"), paper(3, "waiting")]
+        res, created, _ = self.run_it(sel, datetime(2026, 11, 25, 2, 0, tzinfo=TZ), waiting=[{"id": "old"}])
+        self.assertIn("3 relevant papers are waiting for community votes.", created[0]["text"])
+        res, created, _ = self.run_it([paper(1, "overview")], datetime(2026, 11, 25, 2, 0, tzinfo=TZ))
+        self.assertNotIn("waiting for community votes", created[0]["text"])
+        res, created, _ = self.run_it([paper(1, "overview"), paper(2, "waiting")], datetime(2026, 11, 25, 2, 0, tzinfo=TZ))
+        self.assertIn("1 relevant paper is waiting for community votes.", created[0]["text"])
+
+    def test_promoted_papers_reach_select_and_are_recorded(self):
+        old = paper(7, "waiting")
+        res, created, _ = self.run_it([], datetime(2026, 11, 25, 2, 0, tzinfo=TZ), promoted=[dict(old, level="overview", number=1)])
+        self.assertEqual(SELECT_ARGS[0][1][0]["id"], "arxiv:2511.00007")
+        self.assertEqual(res["counts"]["overview"], 1)
+        self.assertIn(("add", "arxiv:2511.00007", "overview"), FakeHistory.log)
+
     def test_dry_run_writes_nothing(self):
         res, created, drive = self.run_it([paper(1, "deep")], datetime(2026, 11, 25, 2, 0, tzinfo=TZ),
                                           opts=digest.Opts(dry_run=True))
@@ -232,6 +276,30 @@ class NightlyTests(unittest.TestCase):
         drive.upload_pdf.side_effect = RuntimeError("quota")
         with mock.patch.dict(sys.modules, fakes):
             digest.save_to_drive(FakeHistory(), paper(1, "deep"), {"pdf_bytes": b"%PDF"}, datetime(2026, 11, 25).date())
+
+
+class NightlyJobTests(unittest.TestCase):
+    def job(self, push):
+        digest.update_state(lambda st: st.pop("pending_push", None))
+        res = {"digest_chat_id": None, "counts": {}, "markdown": "", "push": push}
+        with mock.patch.object(digest, "run_night", lambda opts: res), mock.patch.object(engine, "cfg", lambda: dict(CFG)):
+            digest.nightly_job(digest.Opts())
+        return digest.load_state().get("pending_push")
+
+    def test_silent_night_sets_no_pending_push(self):
+        self.assertIsNone(self.job(None))
+
+    def test_normal_night_sets_pending_push(self):
+        pend = self.job({"title": "Papers ready", "body": "1 overview"})
+        self.assertEqual(pend["title"], "Papers ready")
+        self.assertIn("date", pend)
+
+    def test_run_now_sends_nothing_on_silent_night(self):
+        pushes = []
+        res = {"digest_chat_id": None, "counts": {"deep": 0, "overview": 0, "brief": 0}, "markdown": "", "push": None}
+        with mock.patch.object(digest, "run_night", lambda opts: res),                 mock.patch.object(common, "push", lambda *a, **k: pushes.append((a, k))),                 mock.patch.object(sys, "argv", ["digest.py", "--run-now"]):
+            digest.main()
+        self.assertEqual(pushes, [])
 
 
 class QueueAndPollTests(unittest.TestCase):

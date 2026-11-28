@@ -34,7 +34,8 @@ SYSTEM_CAP = 60000       # chars of chat system prompt (tutor rules plus paper t
 STATE_FILE = "digest_state.json"
 TRACKS = [("genai", "GenAI"), ("robotics", "Robotics"), ("other_ai", "Other AI"), ("mechatronics", "Mechatronics")]
 SCORE_LABELS = [("career_fit", "fit"), ("expert_expectation", "expert"), ("foundational", "found"),
-                ("impact", "impact"), ("evidence", "evid"), ("applicability", "apply")]
+                ("impact", "impact"), ("applicability", "apply")]
+FOUNDATIONAL = 3         # a score of 3 on `foundational` flags the paper in the digest
 CMD_A = re.compile(r"^(deep|overview|brief|skip)\s+(\d+)$", re.I)
 CMD_B = re.compile(r"^(\d+)\s+(deep|overview|brief|skip)$", re.I)
 
@@ -355,8 +356,9 @@ def run_night(opts: Opts, now: datetime | None = None) -> dict:
     if opts.limit:
         papers = papers[: opts.limit]
     run.record("collect", ok=True, papers=len(papers))
+    promoted, still_waiting = mod("collect").recheck_waiting(run, c, H, today, write=not opts.dry_run)
     scored = mod("score").score(run, c, papers, H) if papers else []
-    selected = mod("score").select(c, scored) if scored else []
+    selected = mod("score").select(run, c, scored, promoted) if scored or promoted else []
     run.record("select", ok=True, levels=counts_all(selected))
     by = {lv: [p for p in selected if p.get("level") == lv] for lv in ("deep", "overview", "brief", "skip")}
     reports: dict[str, dict] = {}
@@ -366,11 +368,10 @@ def run_night(opts: Opts, now: datetime | None = None) -> dict:
         by[level].append(p)
 
     reports_mod = mod("reports")
-    gate = int((c.get("deep_gate") or {}).get("foundational", 3))
     if not deep_reads_on(c):   # Overviews only: flag papers of foundational value (capped-track ones too)
         for lv in ("deep", "overview"):
             for p in by[lv]:
-                if lv == "deep" or (p.get("scores") or {}).get("foundational", 0) >= gate:
+                if lv == "deep" or (p.get("scores") or {}).get("foundational", 0) >= FOUNDATIONAL:
                     p["foundational"] = True
     for p in list(by["deep"]):   # Deep reads, clock-checked; failures fall back to overviews
         by["deep"].remove(p)
@@ -414,6 +415,9 @@ def run_night(opts: Opts, now: datetime | None = None) -> dict:
     demoted = [p for p in shown if p.get("note")]
     extra = [f"{plural(len(demoted), 'paper')} shown at a lower level ("
              + "; ".join(sorted({p['note'] for p in demoted})) + ")."] if demoted else []
+    waiting = len(still_waiting) + sum(1 for p in selected if p.get("level") == "waiting")
+    if waiting:
+        extra.append(f"{plural(waiting, 'relevant paper')} {'is' if waiting == 1 else 'are'} waiting for community votes.")
 
     chats: dict[str, str] = {}
     digest_id = None
@@ -435,14 +439,17 @@ def run_night(opts: Opts, now: datetime | None = None) -> dict:
 
     if not opts.dry_run:
         err = None
-        try:
-            title = c.get("digest_title", "Papers · {date:%a %d %b}").format(date=now)
-            digest_id = common.create_chat(title, "Tonight's papers", text, system=engine.prompt("digest_chat"),
-                                           folder=c.get("chat_folder", "Papers"), model=c.get("model", "ultron"))
-            update_state(lambda st: st.setdefault("digests", {}).__setitem__(digest_id, today.isoformat()))
-        except Exception as e:
-            err = e
-            log.error("digest chat not saved (%s)", cut(e, 200))
+        if shown:   # a silent night: no chat and no push, but everything scored is still remembered below
+            try:
+                title = c.get("digest_title", "Papers · {date:%a %d %b}").format(date=now)
+                digest_id = common.create_chat(title, "Tonight's papers", text, system=engine.prompt("digest_chat"),
+                                               folder=c.get("chat_folder", "Papers"), model=c.get("model", "ultron"))
+                update_state(lambda st: st.setdefault("digests", {}).__setitem__(digest_id, today.isoformat()))
+            except Exception as e:
+                err = e
+                log.error("digest chat not saved (%s)", cut(e, 200))
+        else:
+            log.info("silent night: nothing made the cut, no digest chat and no push")
         for p in selected:   # every scored paper is remembered, skipped ones too, so nothing repeats
             record_paper(H, p, p.get("level", "skip"), today)
         for p in by["deep"]:
@@ -455,7 +462,7 @@ def run_night(opts: Opts, now: datetime | None = None) -> dict:
     path = run.save()
     log.info("run saved: %s %s", path, run.summary())
     return {"digest_chat_id": digest_id, "counts": counts(shown), "markdown": text,
-            "push": {"title": "Papers ready", "body": body}}
+            "push": {"title": "Papers ready", "body": body} if shown else None}
 
 
 # ---------------------------------------------------------------------------- queue (pasted links, deep upgrades)
@@ -512,7 +519,7 @@ def process_queue_item(item) -> bool:
         log.warning("queued paper failed (%s): %s", url, reason)
         try:
             H.queue_done(qid, False, reason)
-            common.push("Paper not read", f"{cut(url, 80)}: {reason}", "")
+            common.push("Paper not read", f"{cut(url, 80)}: {reason}")
         except Exception as e2:
             log.warning("could not report the failure (%s)", cut(e2, 100))
         return False
@@ -594,7 +601,7 @@ def handle_doc(row, handled: set) -> str | None:
         return None
     mid = users[-1]["id"]
     if not mod("drive").enabled():
-        common.push("Drive isn't connected yet", "Run scripts/google-auth.py, then send /doc again.", "")
+        common.push("Drive isn't connected yet", "Run scripts/google-auth.py, then send /doc again.")
         return mid
     if not RUN_LOCK.acquire(blocking=False):
         return None   # busy with a long job: try again at the next poll
@@ -602,10 +609,10 @@ def handle_doc(row, handled: set) -> str | None:
         run = engine.Run("doc")
         try:
             url = mod("doc").make_doc(run, engine.cfg(), mod("history").History(), row["id"])
-            common.push("Report saved to Drive", cut(row.get("title", ""), 100), url or "")
+            common.push("Report saved to Drive", cut(row.get("title", ""), 100))
         except Exception as e:
             log.warning("/doc failed (%s)", cut(e, 150))
-            common.push("Report not saved", cut(e, 140), "")
+            common.push("Report not saved", cut(e, 140))
         finally:
             try:
                 run.save()
@@ -661,10 +668,12 @@ def nightly_job(opts: Opts):
         except Exception as e:
             log.exception("nightly run failed")
             try:
-                common.push("Papers failed", cut(e, 160), "")
+                common.push("Papers failed", cut(e, 160))
             except Exception:
                 pass
             return
+    if not res.get("push"):   # silent night: nothing to push
+        return
     push = {**res["push"], "date": datetime.now(tz_of(engine.cfg())).date().isoformat()}
     update_state(lambda st: st.__setitem__("pending_push", push))
 
@@ -793,7 +802,7 @@ def main():
     args = ap.parse_args()
     if args.run_now:
         res = run_night(Opts(args.dry_run, args.no_push, args.limit, args.no_deep))
-        if not args.dry_run and not args.no_push:
+        if not args.dry_run and not args.no_push and res["push"]:
             common.push(**res["push"])
         log.info("done: %s", res["counts"])
     elif args.queue:

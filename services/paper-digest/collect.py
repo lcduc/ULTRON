@@ -1,4 +1,5 @@
-"""W1 collect: arXiv + Hugging Face Daily Papers, merge, drop seen, keyword prefilter, Semantic Scholar, labs.
+"""W1 collect: arXiv + Hugging Face Daily Papers, merge, drop seen, keyword prefilter, labs, outside-signal gate,
+Semantic Scholar; plus the re-check of the waiting list.
 
 Every source fails on its own: collect() returns (papers, notes) and notes holds short lines such as
 "arXiv unavailable" for the digest to show. Nothing here raises for a network problem.
@@ -79,7 +80,7 @@ def _blank(arxiv_id, title, abstract, **kw) -> dict:
         "id": paper_id_for(arxiv_id, kw.get("url", "")), "arxiv_id": arxiv_id, "title": title,
         "authors": [], "abstract": abstract, "url": "", "pdf_url": None,
         "html_url": f"https://arxiv.org/html/{arxiv_id}" if arxiv_id else None,
-        "categories": [], "published": "", "comment": "", "sources": [], "hf_upvotes": None,
+        "categories": [], "published": "", "comment": "", "affiliations": [], "sources": [], "hf_upvotes": None,
         "s2": None, "labs": [],
     }
     p.update(kw)
@@ -107,7 +108,9 @@ def parse_arxiv_feed(xml_text: str) -> list[dict]:
             url=f"https://arxiv.org/abs/{aid}", pdf_url=pdf,
             categories=[c.get("term") for c in e.findall("a:category", NS) if c.get("term")],
             published=(e.findtext("a:published", "", NS) or "")[:10],
-            comment=_clean(e.findtext("x:comment", "", NS)), sources=["arxiv"]))
+            comment=_clean(e.findtext("x:comment", "", NS)), sources=["arxiv"],
+            affiliations=[_clean(f.text) for a in e.findall("a:author", NS) for f in a.findall("x:affiliation", NS)
+                          if _clean(f.text)]))
     return out
 
 
@@ -186,7 +189,7 @@ def merge(*lists: list[dict]) -> list[dict]:
                 q["hf_upvotes"] = max(q.get("hf_upvotes") or 0, p["hf_upvotes"])
             if p.get("_org") and not q.get("_org"):
                 q["_org"] = p["_org"]
-            for k in ("abstract", "comment", "published"):
+            for k in ("abstract", "comment", "published", "affiliations"):
                 if not q.get(k) and p.get(k):
                     q[k] = p[k]
             if not q.get("categories") and p.get("categories"):
@@ -203,7 +206,9 @@ def _kw_regex(kw: str) -> re.Pattern:
 
 
 def topic_matchers(c: dict) -> dict[str, list[re.Pattern]]:
-    return {t: [_kw_regex(k) for k in (spec or {}).get("keywords", [])] for t, spec in (c.get("topics") or {}).items()}
+    """Keyword patterns per topic; a topic with `enabled: false` is left out."""
+    return {t: [_kw_regex(k) for k in (spec or {}).get("keywords", [])]
+            for t, spec in (c.get("topics") or {}).items() if (spec or {}).get("enabled", True)}
 
 
 def topic_hits(paper: dict, matchers: dict) -> list[str]:
@@ -222,12 +227,18 @@ def prefilter(papers: list[dict], c: dict) -> list[dict]:
     return keep
 
 
+def has_outside_signal(paper: dict) -> bool:
+    """Gate 1: on Hugging Face Daily Papers, from a watched lab, or from the link queue."""
+    src = paper.get("sources") or []
+    return "hf" in src or "queue" in src or bool(paper.get("labs"))
+
+
 def match_labs(paper: dict, labs: list[str]) -> list[str]:
-    """Watched labs named in the comment, abstract, authors or the Hugging Face organisation.
-    Case-sensitive on purpose (so 'meta-learning' is not Meta); a name followed by a digit or hyphen
-    (Qwen3, Qwen-VL: a model name, not the lab) does not count."""
-    text = " ".join([paper.get("comment", ""), paper.get("abstract", ""), " ".join(paper.get("authors", [])),
-                     paper.get("_org", "")])
+    """Watched labs named in real affiliation evidence: the arXiv affiliations and comment field and the
+    Hugging Face organisation. The abstract and author names are not searched (a paper that only uses a
+    Qwen model or mentions OpenAI is not from that lab). Case-sensitive on purpose (so 'meta-learning' is
+    not Meta); a name followed by a digit or hyphen (Qwen3, Qwen-VL: a model name) does not count."""
+    text = " ".join([paper.get("comment", ""), " ".join(paper.get("affiliations") or []), paper.get("_org", "")])
     found = []
     for lab in labs:
         if re.search(rf"(?<![A-Za-z0-9]){re.escape(lab)}(?![A-Za-z0-9\-])", text):
@@ -318,7 +329,7 @@ def collect(run, cfg: dict | None, history, today) -> tuple[list[dict], list[str
     new_arxiv = [p for p in arxiv if not history.seen(p["id"])]
     papers = merge(new_arxiv, [p for p in hf if not history.seen(p["id"])])
 
-    # HF-only papers lack categories and comments: look them up on arXiv in one request.
+    # HF-only papers lack categories, comments and affiliations: look them up on arXiv in one request.
     hf_only = [p for p in papers if p["sources"] == ["hf"]]
     if hf_only and arxiv_ok:
         try:
@@ -327,35 +338,73 @@ def collect(run, cfg: dict | None, history, today) -> tuple[list[dict], list[str
                 m = meta.get(p["arxiv_id"])
                 if m:
                     p["categories"], p["comment"] = m["categories"], m["comment"]
+                    p["affiliations"] = m["affiliations"]
                     p["authors"] = p["authors"] or m["authors"]
                     p["abstract"] = p["abstract"] or m["abstract"]
         except Exception as e:
             log.warning("arXiv lookup for HF papers failed: %s", str(e)[:150])
 
-    # Weekend rule: no new arXiv listing -> HF papers plus the week's runners-up.
-    if arxiv_ok and not new_arxiv:
-        ru = [p for p in history.runners_up(days=7) if all(p["id"] != q["id"] for q in papers)]
-        for p in ru:
-            p["_ru"] = True
-        papers = merge(papers, ru)
-        notes.append(f"No new arXiv listing; added {len(ru)} runner-up papers from this week")
-
     before = len(papers)
-    papers = [p for p in papers if p.get("_ru")] + prefilter([p for p in papers if not p.get("_ru")], c)
+    papers = prefilter(papers, c)
     run.record("collect.prefilter", ok=True, before=before, after=len(papers))
+
+    # Gate 1: outside signal. Dropped papers are not recorded in history, so they can return if HF lists them later.
+    labs = c.get("labs") or []
+    for p in papers:
+        p["labs"] = match_labs(p, labs)
+        p.pop("_org", None)
+    before = len(papers)
+    papers = [p for p in papers if has_outside_signal(p)]
+    run.record("collect.gate1", ok=True, before=before, after=len(papers))
 
     if c.get("semantic_scholar", True):
         note = enrich_s2(papers, c)
         run.record("collect.s2", ok=note is None, enriched=sum(1 for p in papers if p.get("s2")))
         if note:
             notes.append(note)
-
-    labs = c.get("labs") or []
-    for p in papers:
-        p["labs"] = match_labs(p, labs)
-        p.pop("_org", None)
-        p.pop("_ru", None)
     return papers, notes
+
+
+# Keys a stored (scored) paper carries that must not go into a new scoring or selection round.
+_ROUND_KEYS = ("level", "number", "digest_date", "note", "foundational")
+
+
+def recheck_waiting(run, cfg: dict | None, history, today, write: bool = True) -> tuple[list[dict], list[dict]]:
+    """Waiting papers from the last `wait_nights` nights: fetch the current Hugging Face upvotes; a paper that now
+    meets `min_hf_upvotes` is returned (with its stored scores, not scored again). Papers past their window are set
+    to 'skip'. A network failure leaves a paper waiting. Returns (promoted, still_waiting). write=False: no history writes."""
+    c = cfg or engine.cfg()
+    if isinstance(today, datetime):
+        today = today.date()
+    need = int(c.get("min_hf_upvotes", 20))
+    since = (today - timedelta(days=int(c.get("wait_nights", 3)))).isoformat()
+    expired = 0
+    if write:
+        try:
+            expired = history.expire_waiting(since)
+        except Exception as e:
+            log.warning("waiting list expiry failed: %s", str(e)[:150])
+    promoted, waiting = [], []
+    try:
+        records = history.waiting_since(since)
+    except Exception as e:
+        log.warning("waiting list unreadable: %s", str(e)[:150])
+        records = []
+    for rec in records:
+        got = _hf_paper(c, rec["arxiv_id"]) if rec.get("arxiv_id") else None
+        votes = got.get("hf_upvotes") if got else None
+        if isinstance(votes, int) and votes >= need:
+            rec["hf_upvotes"] = votes
+            promoted.append({k: v for k, v in rec.items() if k not in _ROUND_KEYS})
+            continue
+        if isinstance(votes, int) and votes != rec.get("hf_upvotes") and write:
+            try:
+                history.update_paper(rec["id"], hf_upvotes=votes)
+            except Exception as e:
+                log.warning("waiting paper update failed: %s", str(e)[:150])
+        waiting.append(rec)
+    run.record("collect.waiting", ok=True, checked=len(records), promoted=len(promoted), expired=expired)
+    return promoted, waiting
 
 
 class TransientError(RuntimeError):

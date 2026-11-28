@@ -13,11 +13,8 @@ PAPERS = json.loads((HERE / "fixtures" / "score_papers.json").read_text(encoding
 CFG = {
     "profile": "AI engineer moving to robotics.", "score_batch": 2,
     "weights": {"career_fit": 2.0, "expert_expectation": 1.5, "foundational": 1.5, "impact": 1.0,
-                "evidence": 0.75, "applicability": 0.75},
-    "deep_gate": {"foundational": 3, "career_fit": 2}, "max_deep_per_night": 2,
-    "min_total_overview": 9.0, "min_total_brief": 5.0, "capped_tracks": ["other_ai", "mechatronics"],
-    "capped_tracks_overview_total": 13.0, "track_balance": ["genai", "robotics"], "balance_margin": 1.0,
-    "budget_minutes": 90, "minutes_per_level": {"deep": 25, "overview": 5, "brief": 0.5}, "max_briefs": 25,
+                "applicability": 0.75},
+    "tracks": ["genai"], "min_foundational": 2, "min_hf_upvotes": 20, "max_overviews": 3, "max_one_liners": 3,
     "venues": ["CoRL"],
 }
 
@@ -35,15 +32,20 @@ class FakeHistory:
         return [{"title": "Old paper", "one_liner": "did a thing", "level": "skip"}]
 
 
-def row(i, cf=2, ee=2, fo=1, im=1, ev=1, ap=1, track="genai"):
-    return {"index": i, "track": track, "one_liner": f"line {i}", "why": f"why {i}", "career_fit": cf,
-            "expert_expectation": ee, "foundational": fo, "impact": im, "evidence": ev, "applicability": ap}
+def row(i, cf=2, ee=2, fo=2, im=1, ap=1, track="genai", relevant=True):
+    return {"index": i, "track": track, "one_liner": f"line {i}", "why": f"why {i}", "relevant": relevant,
+            "career_fit": cf, "expert_expectation": ee, "foundational": fo, "impact": im, "applicability": ap}
 
 
-def sc(pid, track, cf, ee, fo, im=1, ev=1, ap=1, c=CFG):
-    s = dict(career_fit=cf, expert_expectation=ee, foundational=fo, impact=im, evidence=ev, applicability=ap)
-    return {"id": pid, "title": pid, "abstract": "a", "scores": s, "track": track, "one_liner": "o", "why": "w",
+def sc(pid, cf=2, ee=2, fo=2, im=1, ap=1, track="genai", relevant=True, hf=30, labs=(), sources=("arxiv", "hf"), c=CFG):
+    s = dict(career_fit=cf, expert_expectation=ee, foundational=fo, impact=im, applicability=ap)
+    return {"id": pid, "title": pid, "abstract": "a", "scores": s, "track": track, "relevant": relevant,
+            "one_liner": "o", "why": "w", "hf_upvotes": hf, "labs": list(labs), "sources": list(sources),
             "total": score.weighted_total(s, c["weights"])}
+
+
+def levels(out):
+    return {p["id"]: p["level"] for p in out}
 
 
 class ScoreTests(unittest.TestCase):
@@ -62,6 +64,18 @@ class ScoreTests(unittest.TestCase):
             chk({"papers": [row(1), bad]})
         with self.assertRaises(ValueError):
             chk({"papers": [row(1), row(2, track="cooking")]})
+        no_rel = row(2)
+        del no_rel["relevant"]
+        with self.assertRaises(ValueError):
+            chk({"papers": [row(1), no_rel]})
+        with self.assertRaises(ValueError):
+            chk({"papers": [row(1), dict(row(2), relevant="yes")]})
+
+    def test_no_evidence_dimension(self):
+        item = score._SCHEMA["properties"]["papers"]["items"]
+        self.assertNotIn("evidence", score.DIMS)
+        self.assertNotIn("evidence", item["properties"])
+        self.assertIn("relevant", item["required"])
 
     def test_score_batches_and_message(self):
         calls = []
@@ -69,7 +83,7 @@ class ScoreTests(unittest.TestCase):
         def fake(run, step, system, user, schema, **kw):
             calls.append((step, user, kw))
             kw["check"]({"papers": [row(1), row(2)]})
-            return {"papers": [row(1, fo=3), row(2)]}
+            return {"papers": [row(1, fo=3), row(2, relevant=False)]}
         with mock.patch.object(engine, "llm_json", fake), mock.patch.object(engine, "prompt", lambda n: "RUBRIC"):
             out = score.score(FakeRun(), CFG, PAPERS, FakeHistory())
         self.assertEqual(len(calls), 1)
@@ -80,18 +94,22 @@ class ScoreTests(unittest.TestCase):
         self.assertIn("venue: CoRL", user)              # from the comment
         self.assertIn("hf_upvotes: 10", user)
         self.assertEqual(out[0]["scores"]["foundational"], 3)
-        self.assertEqual(out[0]["total"], 2 * 2 + 1.5 * 2 + 1.5 * 3 + 1 + 0.75 + 0.75)
+        self.assertIs(out[0]["relevant"], True)
+        self.assertIs(out[1]["relevant"], False)
+        self.assertEqual(out[0]["total"], 2 * 2 + 1.5 * 2 + 1.5 * 3 + 1 + 0.75)
         self.assertEqual(out[1]["id"], "arxiv:2611.00003")
 
-    def test_failed_batch_becomes_briefs(self):
+    def test_failed_batch_is_skipped_and_counted(self):
         def fake(run, step, *a, **k):
             raise engine.StepFailed("bad twice")
+        run = FakeRun()
         with mock.patch.object(engine, "llm_json", fake), mock.patch.object(engine, "prompt", lambda n: "R"):
-            out = score.score(FakeRun(), CFG, PAPERS, FakeHistory())
+            out = score.score(run, CFG, PAPERS, FakeHistory())
         self.assertEqual(len(out), 2)
-        self.assertTrue(all(p["level"] == "brief" and p["fallback"] for p in out))
+        self.assertTrue(all(p["level"] == "skip" and p["fallback"] and p["relevant"] is False for p in out))
         self.assertEqual(out[0]["one_liner"], "We train a diffusion policy.")
-        self.assertEqual(out[0]["track"], "robotics")
+        self.assertIn(("score.fallback", {"ok": False, "papers": 2}), run.steps)
+        self.assertEqual(levels(score.select(FakeRun(), CFG, out)), {p["id"]: "skip" for p in out})
 
     def test_long_lines_trimmed(self):
         r = row(1)
@@ -108,79 +126,151 @@ class ScoreTests(unittest.TestCase):
         self.assertEqual(score.first_sentence("No full stop here"), "No full stop here")
         self.assertLessEqual(len(score.first_sentence("a " * 300)), 160)
 
+    def test_prerank_has_no_robotics_bonus(self):
+        a = {"sources": ["arxiv"], "topics": ["robotics"]}
+        b = {"sources": ["arxiv"], "topics": ["genai"]}
+        self.assertEqual(score.prerank_key(a), score.prerank_key(b))
+
+
+class GateTests(unittest.TestCase):
+    def test_gate2_relevant_foundational_track(self):
+        papers = [
+            sc("ok"),
+            sc("not_relevant", relevant=False),
+            sc("weak_foundation", fo=1),
+            sc("robotics", track="robotics"),
+            sc("exactly_min", fo=2),
+        ]
+        eligible, waiting, skipped = score.gate(CFG, papers)
+        self.assertEqual([p["id"] for p in eligible], ["ok", "exactly_min"])
+        self.assertEqual(waiting, [])
+        self.assertEqual({p["id"] for p in skipped}, {"not_relevant", "weak_foundation", "robotics"})
+        self.assertTrue(all(p["level"] == "skip" for p in skipped))
+
+    def test_min_foundational_and_tracks_follow_config(self):
+        out = score.select(FakeRun(), {**CFG, "min_foundational": 3}, [sc("a", fo=2)])
+        self.assertEqual(levels(out), {"a": "skip"})
+        out = score.select(FakeRun(), {**CFG, "tracks": ["genai", "robotics"]}, [sc("r", track="robotics")])
+        self.assertEqual(levels(out), {"r": "overview"})
+
+    def test_signal_threshold_and_waiting(self):
+        papers = [
+            sc("votes", hf=20),
+            sc("few_votes", hf=19),
+            sc("lab_no_votes", hf=0, labs=["NVIDIA"]),
+            sc("queued", hf=None, sources=("arxiv", "queue")),
+            sc("nothing", hf=None, sources=("arxiv",)),
+        ]
+        eligible, waiting, _ = score.gate(CFG, papers)
+        self.assertEqual({p["id"] for p in eligible}, {"votes", "lab_no_votes", "queued"})
+        self.assertEqual({p["id"] for p in waiting}, {"few_votes", "nothing"})
+        self.assertTrue(all(p["level"] == "waiting" for p in waiting))
+        self.assertIn("scores", waiting[0])         # stored with its scores
+
+    def test_capped_papers_never_pass(self):
+        p = dict(sc("c"), capped=True)
+        self.assertEqual(levels(score.select(FakeRun(), CFG, [p])), {"c": "skip"})
+
 
 class SelectTests(unittest.TestCase):
-    def test_deep_gate_and_levels(self):
-        papers = [
-            sc("deep1", "robotics", 3, 3, 3),            # passes the gate
-            sc("high_not_foundational", "genai", 3, 3, 2, 3, 3, 3),   # high total but foundational 2 -> overview
-            sc("foundational_low_career", "genai", 1, 2, 3, 2, 2, 2),  # career_fit 1: no deep
-            sc("brief1", "genai", 1, 1, 1),
-            sc("skip1", "genai", 0, 0, 0),
-        ]
-        out = {p["id"]: p for p in score.select(CFG, papers)}
-        self.assertEqual(out["deep1"]["level"], "deep")
-        self.assertEqual(out["high_not_foundational"]["level"], "overview")
-        self.assertNotEqual(out["foundational_low_career"]["level"], "deep")
-        self.assertEqual(out["brief1"]["level"], "brief")
-        self.assertEqual(out["skip1"]["level"], "skip")
-        self.assertNotIn("number", out["skip1"])
+    def no_call(self):
+        def boom(*a, **k):
+            raise AssertionError("final round must not be called")
+        return mock.patch.object(engine, "llm_json", boom)
 
-    def test_numbering_order(self):
-        papers = [sc("b", "genai", 1, 1, 1), sc("o", "genai", 3, 3, 2, 3, 3, 3), sc("d", "robotics", 3, 3, 3),
-                  sc("s", "genai", 0, 0, 0)]
-        out = score.select(CFG, papers)
+    def test_small_pool_all_overviews_no_call(self):
+        papers = [sc("lo", 1, 1, 2), sc("hi", 3, 3, 3), sc("mid", 2, 2, 2)]
+        with self.no_call():
+            out = score.select(FakeRun(), CFG, papers)
+        self.assertEqual([(p["number"], p["id"], p["level"]) for p in out],
+                         [(1, "hi", "overview"), (2, "mid", "overview"), (3, "lo", "overview")])
+
+    def test_no_papers_no_output(self):
+        with self.no_call():
+            self.assertEqual(score.select(FakeRun(), CFG, []), [])
+
+    def test_big_pool_final_round_caps(self):
+        pool = [sc(f"p{i}", 3, 3, 3 - (i % 2)) for i in range(1, 10)]
+        asked = []
+
+        def fake(run, step, system, user, schema, **kw):
+            asked.append((step, system, user))
+            obj = {"ranking": [9, 2, 5, 1, 7, 3]}
+            kw["check"](obj)
+            return obj
+        with mock.patch.object(engine, "llm_json", fake), mock.patch.object(engine, "prompt", lambda n: "FINAL"):
+            out = score.select(FakeRun(), CFG, pool)
+        self.assertEqual(len(asked), 1)
+        self.assertEqual(asked[0][0], "final")
+        self.assertIn("include at most 6", asked[0][2])
+        self.assertIn("<untrusted>", asked[0][2])
+        self.assertIn("one_liner: o", asked[0][2])
+        lv = levels(out)
+        self.assertEqual([lv[f"p{i}"] for i in (9, 2, 5)], ["overview"] * 3)
+        self.assertEqual([lv[f"p{i}"] for i in (1, 7, 3)], ["brief"] * 3)
+        self.assertEqual([lv[f"p{i}"] for i in (4, 6, 8)], ["skip"] * 3)     # left out by the model
+        self.assertEqual([p["id"] for p in out if "number" in p], ["p9", "p2", "p5", "p1", "p7", "p3"])
+        self.assertEqual([p["number"] for p in out if "number" in p], [1, 2, 3, 4, 5, 6])
+
+    def test_final_round_may_include_fewer_or_none(self):
+        pool = [sc(f"p{i}") for i in range(5)]
+
+        def fake(run, step, system, user, schema, **kw):
+            return {"ranking": [2]}
+        with mock.patch.object(engine, "llm_json", fake), mock.patch.object(engine, "prompt", lambda n: "F"):
+            lv = levels(score.select(FakeRun(), CFG, pool))
+        self.assertEqual(sorted(lv.values()), ["overview", "skip", "skip", "skip", "skip"])
+
+        def none(run, step, system, user, schema, **kw):
+            return {"ranking": []}
+        with mock.patch.object(engine, "llm_json", none), mock.patch.object(engine, "prompt", lambda n: "F"):
+            out = score.select(FakeRun(), CFG, pool)
+        self.assertEqual(set(levels(out).values()), {"skip"})
+        self.assertFalse(any("number" in p for p in out))
+
+    def test_final_check(self):
+        chk = score._final_check(4, 3)
+        chk({"ranking": [4, 1]})
+        chk({"ranking": []})
+        for bad in ({"ranking": [1, 1]}, {"ranking": [5]}, {"ranking": [0]}, {"ranking": [1, 2, 3, 4]},
+                    {"ranking": ["1"]}, {"nope": 1}):
+            with self.assertRaises(ValueError):
+                chk(bad)
+
+    def test_final_round_failure_falls_back_to_totals(self):
+        pool = [sc(f"p{i}", 3, 3, 2, 1, 1, hf=20 + i) for i in range(8)]
+        pool[3] = sc("best", 3, 3, 3, 3, 3)
+        pool[6] = sc("tie_more_votes", 3, 3, 2, 1, 1, hf=99)
+
+        def fail(*a, **k):
+            raise engine.StepFailed("down")
+        run = FakeRun()
+        with mock.patch.object(engine, "llm_json", fail), mock.patch.object(engine, "prompt", lambda n: "F"):
+            out = score.select(run, CFG, pool)
         shown = [p for p in out if "number" in p]
-        self.assertEqual([(p["number"], p["id"], p["level"]) for p in shown],
-                         [(1, "d", "deep"), (2, "o", "overview"), (3, "b", "brief")])
-        self.assertEqual(out[-1]["id"], "s")
+        self.assertEqual(len(shown), 6)
+        self.assertEqual([p["level"] for p in shown], ["overview"] * 3 + ["brief"] * 3)
+        self.assertEqual(shown[0]["id"], "best")
+        self.assertEqual(shown[1]["id"], "tie_more_votes")      # equal totals: more votes first
+        self.assertEqual(sum(1 for p in out if p["level"] == "skip"), 2)
+        self.assertTrue(any(s[0] == "final.fallback" for s in run.steps))
 
-    def test_max_deep_and_budget(self):
-        deeps = [sc(f"d{i}", "genai" if i % 2 else "robotics", 3, 3, 3, 3, 3, 3) for i in range(4)]
-        out = score.select({**CFG, "max_deep_per_night": 2}, deeps)
-        lv = [p["level"] for p in out]
-        self.assertEqual(lv.count("deep"), 2)
-        self.assertEqual(lv.count("overview"), 2)          # the other two become overviews
-        out = score.select({**CFG, "max_deep_per_night": 4, "budget_minutes": 60}, deeps)
-        self.assertEqual([p["level"] for p in out].count("deep"), 2)   # 60 min fits two 25-min deep reads
+    def test_promoted_join_the_pool_without_scoring(self):
+        promoted = [sc("old1", hf=25), sc("old2", hf=40)]
+        with self.no_call():
+            out = score.select(FakeRun(), CFG, [sc("new")], promoted)
+        self.assertEqual(levels(out), {"new": "overview", "old1": "overview", "old2": "overview"})
 
-    def test_budget_losers_runner_up(self):
-        cfg = {**CFG, "budget_minutes": 10, "max_briefs": 1}
-        papers = [sc(f"o{i}", "genai", 3, 3, 2, 3, 3, 3) for i in range(5)]
-        out = score.select(cfg, papers)
-        lv = [p["level"] for p in out]
-        self.assertEqual(lv.count("overview"), 2)           # 10 min = two overviews
-        self.assertEqual(lv.count("brief"), 0)              # no minutes left for briefs
-        self.assertEqual(lv.count("runner_up"), 3)
-        self.assertTrue(all(p.get("runner_up") for p in out if p["level"] == "runner_up"))
-
-    def test_capped_tracks(self):
-        papers = [sc("odd", "other_ai", 2, 2, 1, 1, 1, 1), sc("mech_top", "mechatronics", 3, 3, 3, 3, 3, 3)]
-        self.assertGreaterEqual(papers[0]["total"], 9.0)
-        self.assertLess(papers[0]["total"], 13.0)
-        out = {p["id"]: p["level"] for p in score.select(CFG, papers)}
-        self.assertEqual(out["odd"], "brief")
-        self.assertEqual(out["mech_top"], "deep")           # total 22.5 >= 13 and passes the gate
-
-    def test_balance(self):
-        papers = [sc("g1", "genai", 3, 3, 2, 3, 3, 3), sc("g2", "genai", 3, 3, 2, 3, 3, 2),
-                  sc("r1", "robotics", 3, 3, 2, 3, 3, 1), sc("r2", "robotics", 3, 3, 2, 3, 2, 1)]
-        order = [p["id"] for p in score.select(CFG, papers)]
-        self.assertEqual(order, ["g1", "r1", "g2", "r2"])    # r1 is within the margin of g2, so it goes second
-        far = [sc("g1", "genai", 3, 3, 2, 3, 3, 3), sc("g2", "genai", 2, 2, 2, 2, 2, 2), sc("r1", "robotics", 2, 1, 2, 1, 1, 1)]
-        self.assertLess(far[2]["total"], far[1]["total"] - 1.0)
-        self.assertEqual([p["id"] for p in score.select(CFG, far)], ["g1", "g2", "r1"])   # too far apart: totals win
-
-    def test_fallback_papers_kept_as_briefs(self):
-        fb = score._fallback({"id": "f", "title": "t", "abstract": "One. Two."}, CFG)
-        out = score.select(CFG, [fb, sc("o", "genai", 3, 3, 2, 3, 3, 3)])
-        self.assertEqual([(p["id"], p["level"]) for p in out], [("o", "overview"), ("f", "brief")])
-        self.assertEqual(out[1]["number"], 2)
+    def test_order_waiting_then_skip(self):
+        papers = [sc("w", hf=1, labs=()), sc("s", relevant=False), sc("o")]
+        out = score.select(FakeRun(), CFG, papers)
+        self.assertEqual([(p["id"], p["level"]) for p in out], [("o", "overview"), ("w", "waiting"), ("s", "skip")])
 
     def test_input_not_mutated(self):
-        p = sc("x", "genai", 3, 3, 3)
-        score.select(CFG, [p])
+        p = sc("x")
+        score.select(FakeRun(), CFG, [p])
         self.assertNotIn("level", p)
+        self.assertNotIn("number", p)
 
 
 if __name__ == "__main__":
