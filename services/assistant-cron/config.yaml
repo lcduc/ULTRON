@@ -18,6 +18,7 @@ sections:
   morning:
     calendar: true    # only to find an event before 08:30
     weather: true
+    air: true         # one line: the day's worst US AQI (06:00-21:00) and what to do about it
   office:
     calendar: true
     tasks: true
@@ -127,3 +128,25 @@ rain_alerts:
   cooldown_hours: 3
   quiet_start: "22:00"
   quiet_end: "06:00"
+
+# One push when the air turns bad ("Air quality is unhealthy now (AQI 160), sir."). US AQI from
+# Open-Meteo: 0-50 good, 51-100 moderate, 101-150 unhealthy for sensitive groups, 151-200 unhealthy,
+# 201-300 very unhealthy, 301+ hazardous. Needs the current AQI at or above threshold. At most one
+# per cooldown_hours. Skipped when the morning briefing already warned today (it uses the same
+# threshold for its stronger "wear a mask" wording), and between quiet_start and quiet_end.
+# The current AQI is a real monitoring-station reading (WAQI, free token in compose/.env as WAQI_TOKEN)
+# when it is at most max_station_age_hours old and within max_station_km of home; otherwise, and without
+# a token, the Open-Meteo model value. The forecast is always Open-Meteo.
+air_alerts:
+  enabled: true
+  check_minutes: 30
+  threshold: 151
+  cooldown_hours: 6
+  quiet_start: "22:00"
+  quiet_end: "06:00"
+  max_station_age_hours: 4   # Hanoi stations often publish 2-3 hours late
+  max_station_km: 15
+  # Where to measure; defaults to city above. Uncomment to use your own spot (WAQI gets it rounded to 2 decimals).
+  # home:
+  #   latitude: 21.0285
+  #   longitude: 105.8542

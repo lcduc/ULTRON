@@ -35,6 +35,7 @@ import yaml
 
 import markets
 import news
+import air
 import rain
 import reminders
 import spoken
@@ -218,6 +219,13 @@ def sec_weather(cfg, day, mode, state):
     }
 
 
+def sec_air(cfg, day, mode, state):
+    try:
+        return air.day_summary(cfg, day)
+    except ValueError as e:
+        raise SectionError(str(e))
+
+
 def sec_news(cfg, day, mode, state):
     return news.candidates(cfg, SEARXNG_URL, state)
 
@@ -233,6 +241,7 @@ SECTIONS = [
     ("calendar", "Calendar", sec_calendar),
     ("tasks", "Tasks", sec_tasks),
     ("weather", "Weather", sec_weather),
+    ("air", "Air", sec_air),
     ("news", "News", sec_news),
     ("markets", "Markets", sec_markets),
 ]
@@ -392,6 +401,10 @@ def weather_line(w, tip, mode) -> str:
     if mode == "morning" and w.get("rain_window"):
         line += f" Rain likely {w['rain_window'][0]}-{w['rain_window'][1]}."
     return f"{line} {tip}".strip()
+
+
+def air_text(a, cfg) -> str:
+    return air.air_line(a, int(air.settings(cfg)["threshold"]))
 
 
 def fallback_tip(w) -> str:
@@ -584,6 +597,8 @@ def push_lines(mode, data, failed, picks, cfg, items, title_n):
     elif mode == "morning":
         if "weather" in data:
             lines.append("WEATHER: " + weather_line(data["weather"], picks["clothing_tip"], mode))
+        if "air" in data:
+            lines.append("AIR: " + air_text(data["air"], cfg))
         if first_up(data):
             lines.append(first_up(data))
     else:
@@ -637,6 +652,8 @@ def render_chat(mode, day, data, failed, picks, cfg):
     if mode == "morning":
         if "weather" in data:
             out += ["### Weather", weather_line(data["weather"], picks["clothing_tip"], mode), ""]
+        if "air" in data:
+            out += ["### Air", air_text(data["air"], cfg), ""]
         if first_up(data):
             out += [first_up(data), ""]
     elif mode == "office":
@@ -939,6 +956,11 @@ def run(mode=None, dry_run=False, no_model=False, fixture=None, chat=False, show
     if mode == "morning" and "weather" in data:
         w = data["weather"].get("rain_window") or [None, None]
         state["rain"] = {"date": day.isoformat(), "start": w[0], "end": w[1]}
+    if mode == "morning" and "air" in data:  # lets the air alert skip a warning already given today
+        if data["air"]["max"] >= int(air.settings(cfg)["threshold"]):
+            state["air"] = {"date": day.isoformat(), "max": data["air"]["max"]}
+        else:
+            state.pop("air", None)
     if mode == "office" and picks.get("stories"):
         news.remember(state, [s["id"] for s in picks["stories"]], data.get("news", []))
     save_state(state_path, state)
@@ -986,6 +1008,7 @@ def scheduler():
     done = {}
     last_reminders = 0.0
     last_rain = 0.0
+    last_air = 0.0
     log.info("scheduler started")
     try:
         voice.start(lambda: load_config()["timezone"])
@@ -1017,6 +1040,10 @@ def scheduler():
             if ra["enabled"] and time.monotonic() - last_rain >= float(ra["check_minutes"]) * 60:
                 last_rain = time.monotonic()
                 rain.check(sys.modules[__name__], cfg, now)
+            aa = air.settings(cfg)
+            if aa["enabled"] and time.monotonic() - last_air >= float(aa["check_minutes"]) * 60:
+                last_air = time.monotonic()
+                air.check(sys.modules[__name__], cfg, now)
         except Exception:
             log.exception("scheduler loop error")
         time.sleep(20)
@@ -1037,7 +1064,8 @@ def main():
     ap.add_argument("--no-audio", action="store_true", help="evening: print the spoken script but do not synthesize it")
     ap.add_argument("--reminders", action="store_true", help="check time-to-leave reminders once")
     ap.add_argument("--rain", action="store_true", help="check for a rain alert once")
-    ap.add_argument("--now", help="fake clock, local time like 2026-11-24T13:20 (briefings, --reminders and --rain)")
+    ap.add_argument("--air", action="store_true", help="check for an air alert once")
+    ap.add_argument("--now", help="fake clock, local time like 2026-11-24T13:20 (briefings, --reminders, --rain and --air)")
     ap.add_argument("--state", help="state file (dry runs default to a temp test file)")
     args = ap.parse_args()
     cfg = load_config()
@@ -1060,6 +1088,15 @@ def main():
         rain.check(sys.modules[__name__], cfg, now,
                    state_path=Path(args.state) if args.state else rain.STATE_PATH,
                    dry_run=args.dry_run, fixture=args.fixture)
+        return
+    if args.air:
+        if not args.dry_run and not air.settings(cfg)["enabled"]:
+            ap.error("air alerts are disabled in config.yaml; use --dry-run")
+        if args.dry_run and not args.state:
+            args.state = os.path.join(tempfile.gettempdir(), "air-dryrun-state.json")
+        air.check(sys.modules[__name__], cfg, now,
+                  state_path=Path(args.state) if args.state else air.STATE_PATH,
+                  dry_run=args.dry_run, fixture=args.fixture)
         return
     if args.fixture and not args.dry_run:
         ap.error("--fixture only works with --dry-run (it never sends)")

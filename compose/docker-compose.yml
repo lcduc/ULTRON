@@ -179,6 +179,7 @@ services:
       ULTRON_PUBLIC_URL: ${ULTRON_PUBLIC_URL:-}
       # Saves each briefing as a chat (and deletes old ones) through the Open WebUI API.
       ULTRON_API_KEY: ${ULTRON_API_KEY}
+      WAQI_TOKEN: ${WAQI_TOKEN:-}
       OPENWEBUI_URL: http://open-webui:8080
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
