@@ -1,0 +1,20 @@
+{
+ "mode": "morning",
+ "date": "2026-11-24",
+ "liturgy": {
+  "calapi": {
+   "date": "2026-11-24",
+   "season": "ordinary",
+   "season_week": 34,
+   "celebrations": [
+    {
+     "title": "Saint Andrew Dung Lac and his companions, martyrs",
+     "colour": "red",
+     "rank": "memorial",
+     "rank_num": 3.1
+    }
+   ],
+   "weekday": "tuesday"
+  }
+ }
+}

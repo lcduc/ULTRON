@@ -1,0 +1,20 @@
+{
+ "mode": "evening",
+ "date": "2027-02-10",
+ "liturgy": {
+  "calapi": {
+   "date": "2027-02-10",
+   "season": "lent",
+   "season_week": 0,
+   "celebrations": [
+    {
+     "title": "Ash Wednesday",
+     "colour": "violet",
+     "rank": "Primary liturgical days",
+     "rank_num": 1.2
+    }
+   ],
+   "weekday": "wednesday"
+  }
+ }
+}

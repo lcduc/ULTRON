@@ -1,0 +1,20 @@
+{
+ "mode": "morning",
+ "date": "2026-12-01",
+ "liturgy": {
+  "calapi": {
+   "date": "2026-12-01",
+   "season": "advent",
+   "season_week": 1,
+   "celebrations": [
+    {
+     "title": "Tuesday, 1st week of Advent",
+     "colour": "violet",
+     "rank": "ferial",
+     "rank_num": 3.13
+    }
+   ],
+   "weekday": "tuesday"
+  }
+ }
+}

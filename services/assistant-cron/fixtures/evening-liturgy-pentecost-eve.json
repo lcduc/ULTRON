@@ -1,0 +1,20 @@
+{
+ "mode": "evening",
+ "date": "2027-05-16",
+ "liturgy": {
+  "calapi": {
+   "date": "2027-05-16",
+   "season": "easter",
+   "season_week": 8,
+   "celebrations": [
+    {
+     "title": "Pentecost",
+     "colour": "red",
+     "rank": "Primary liturgical days",
+     "rank_num": 1.2
+    }
+   ],
+   "weekday": "sunday"
+  }
+ }
+}

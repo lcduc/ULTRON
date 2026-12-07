@@ -1,0 +1,20 @@
+{
+ "mode": "evening",
+ "date": "2026-12-08",
+ "liturgy": {
+  "calapi": {
+   "date": "2026-12-08",
+   "season": "advent",
+   "season_week": 2,
+   "celebrations": [
+    {
+     "title": "Immaculate Conception of the Blessed Virgin Mary",
+     "colour": "white",
+     "rank": "solemnity",
+     "rank_num": 1.3
+    }
+   ],
+   "weekday": "tuesday"
+  }
+ }
+}

@@ -1,0 +1,20 @@
+{
+ "mode": "evening",
+ "date": "2026-02-20",
+ "liturgy": {
+  "calapi": {
+   "date": "2026-02-20",
+   "season": "lent",
+   "season_week": 0,
+   "celebrations": [
+    {
+     "title": "Friday after Ash Wednesday",
+     "colour": "violet",
+     "rank": "ferial",
+     "rank_num": 2.9
+    }
+   ],
+   "weekday": "friday"
+  }
+ }
+}

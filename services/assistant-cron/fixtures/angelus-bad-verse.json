@@ -1,0 +1,36 @@
+{
+ "date": "2026-11-30",
+ "calapi": {
+  "date": "2026-11-30",
+  "season": "advent",
+  "season_week": 1,
+  "celebrations": [
+   {
+    "title": "Saint Andrew the Apostle",
+    "colour": "red",
+    "rank": "feast",
+    "rank_num": 2.7
+   }
+  ],
+  "weekday": "monday"
+ },
+ "title": "Saint Andrew, apostle - Feast",
+ "readings": {
+  "FR": {
+   "ref": "Letter to the Romans 10,9-18",
+   "text": "Brothers and sisters: If you confess with your mouth that Jesus is Lord and believe in your heart that God raised him from the dead, you will be saved.\n\nFor one believes with the heart and so is justified, and one confesses with the mouth and so is saved.\n\nFor the scripture says, \"No one who believes in him will be put to shame.\"\n\nFor there is no distinction between Jew and Greek; the same Lord is Lord of all, enriching all who call upon him.\n\nFor \"everyone who calls on the name of the Lord will be saved.\"\n\nBut how can they call on him in whom they have not believed? And how can they believe in him of whom they have not heard? And how can they hear without someone to preach?\n\nAnd how can people preach unless they are sent? As it is written, \"How beautiful are the feet of those who bring (the) good news!\"\n\nBut not everyone has heeded the good news; for Isaiah says, \"Lord, who has believed what was heard from us?\"\n\nThus faith comes from what is heard, and what is heard comes through the word of Christ.\n\nBut I ask, did they not hear? Certainly they did; for \"Their voice has gone forth to all the earth, and their words to the ends of the world.\""
+  },
+  "PS": {
+   "ref": "Psalms 19(18),2-3.4-5",
+   "text": "The heavens declare the glory of God;\n\nand the firmament proclaims his handiwork.\n\nDay pours out the word to day,\n\nand night to night imparts knowledge.\n\nNot a word nor a discourse\n\nwhose voice is not heard;\n\nThrough all the earth their voice resounds,\n\nand to the ends of the world, their message."
+  },
+  "GSP": {
+   "ref": "Holy Gospel of Jesus Christ according to Saint Matthew 4,18-22",
+   "text": "As Jesus was walking by the Sea of Galilee, he saw two brothers, Simon who is called Peter, and his brother Andrew, casting a net into the sea; they were fishermen.\n\nHe said to them, \"Come after me, and I will make you fishers of men.\"\n\nAt once they left their nets and followed him.\n\nHe walked along from there and saw two other brothers, James, the son of Zebedee, and his brother John. They were in a boat, with their father Zebedee, mending their nets. He called them,\n\nand immediately they left their boat and their father and followed him."
+  }
+ },
+ "model_reply": {
+  "verse": "Follow me and I will make you fishers of men, for the harvest is plentiful.",
+  "reflection": "Andrew left his nets at once, and the call still comes in ordinary work. Today, sir, answer one small thing without delay, and let the Lord turn it into a catch of mercy for someone else."
+ }
+}

@@ -19,6 +19,7 @@ sections:
     calendar: true    # only to find an event before 08:30
     weather: true
     air: true         # one line: the day's worst US AQI (06:00-21:00) and what to do about it
+    liturgy: true     # one line: today's liturgical day, e.g. "TODAY: Saint Andrew the Apostle (Feast, red)."
   office:
     calendar: true
     tasks: true
@@ -28,6 +29,7 @@ sections:
     calendar: true
     tasks: true
     weather: true
+    liturgy: true     # a line ONLY when tomorrow is special: holy day, fasting, Lent Friday, solemnity (see catholic:)
 
 # The evening push also carries a short MP3 read in Ultron's voice (Kokoro text-to-speech): tomorrow's
 # schedule and weather, written by code. If the audio fails, the normal text push goes out alone.
@@ -150,3 +152,49 @@ air_alerts:
   # home:
   #   latitude: 21.0285
   #   longitude: 105.8542
+
+# Catholic daily features. Sources: Evangelizo (readings, English), calapi.inadiutorium.cz (General Roman
+# Calendar: title, rank, colour) and local arithmetic (Easter, Ash Wednesday, Good Friday, Lent). If calapi
+# is down the day title comes from Evangelizo (no colour). Quiet hours do not apply to the Angelus.
+# - Angelus: a push at `angelus` (sent until `angelus_until` if the PC was off): a key verse of today's Gospel,
+#   a short reflection written by the model (code checks the verse is really in the Gospel, else it uses the
+#   Gospel's first sentence; a bad reflection means the verse alone) and a Kokoro voice clip (spoken.voice).
+#   Tapping it opens a chat with the Gospel. Sent once a day (state: /app/state/catholic.json, fail closed).
+# - The briefing lines come from sections.morning.liturgy / sections.evening.liturgy above.
+# - vietnam: true applies the Vietnamese rules below: Epiphany and Corpus Christi on the Sunday, the Vietnamese
+#   Martyrs (24 Nov) as a solemnity, Ash Wednesday moved when it falls on Tet day 1-3 (to Tet day 4).
+# - holy_days: days of obligation, by fixed date (month, day) or by days after Easter (easter_offset).
+# - tet_dates: Tet (lunar new year, day 1) in Vietnam, needed for the Ash Wednesday rule. Computed with Ho Ngoc Duc's
+#   Vietnamese lunar calendar algorithm (UTC+7) and checked against new-moon times (PyEphem). 2030 is 2 Feb in Vietnam
+#   (3 Feb in China). Add years before 2037 or the rule stops applying.
+catholic:
+  enabled: true
+  angelus: "12:00"
+  angelus_until: "14:00"
+  lent_fridays: true        # evening line on Fridays of Lent: abstinence from meat
+  vietnam: true
+  reflection_chars: 350
+  model_wait_minutes: 10    # the Angelus waits this long for the model, then sends the verse alone
+  holy_days:
+    - {name: "Christmas Day, the Nativity of the Lord", month: 12, day: 25}
+    - {name: "The Ascension of the Lord", easter_offset: 39}   # kept on the Thursday in Vietnam
+    - {name: "The Assumption of the Blessed Virgin Mary", month: 8, day: 15}
+    - {name: "All Saints", month: 11, day: 1}
+  tet_dates: ["2026-02-17", "2027-02-06", "2028-01-26", "2029-02-13", "2030-02-02", "2031-01-23",
+              "2032-02-11", "2033-01-31", "2034-02-19", "2035-02-08", "2036-01-28"]
+
+# New Testament reading plan: Mark, Matthew, Luke, John, Acts, then Romans to Revelation, up to
+# chapters_per_day chapters of one book a day (a book's lone last chapter joins the reading before it).
+# A bookmark, not a calendar: the 22:30 push always shows the next unread reading and the bookmark moves only
+# when you tap "Done" (a POST to the voice server, /bible/done, needs BIBLE_KEY and Tailscale on). "Snooze" re-sends the
+# push snooze_minutes later (needs NTFY_SNOOZE_TOKEN, see README). Text: bible-api.com; translation dra =
+# Douay-Rheims, web = World English Bible. After the last reading one "finished" push, then it stops
+# (restart: true begins again). State: /app/state/bible.json.
+bible:
+  enabled: true
+  time: "22:30"
+  until: "23:59"
+  chapters_per_day: 3
+  translation: dra
+  snooze_minutes: 60
+  restart: false

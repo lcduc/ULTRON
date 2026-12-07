@@ -1,7 +1,9 @@
 """Tonight's spoken briefing, saved to the state volume and served to the phone over the tailnet.
 
 GET /voice/evening.mp3 with "Authorization: Bearer <VOICE_KEY>" returns the clip, but only if it covers
-today or tomorrow (the evening clip covers the next day, so it stays valid after midnight). GET /voice/health returns "ok" without auth. Everything else is 404.
+today or tomorrow (the evening clip covers the next day, so it stays valid after midnight). GET /voice/health returns "ok" without auth.
+POST /bible/done?index=N with "Authorization: Bearer <BIBLE_KEY>" moves the Bible plan's bookmark past reading N
+(the Done button of the 22:30 push; see bible.py). Everything else is 404.
 """
 
 import hmac
@@ -82,13 +84,40 @@ def make_handler(key, tz_name_fn, directory=None):
     return Handler
 
 
-def start(tz_name_fn):
+def make_post_handler(handler_cls, key, config_fn):
+    """Adds do_POST for /bible/done to the handler class."""
+    def do_POST(self):
+        from urllib.parse import parse_qs, urlsplit
+
+        u = urlsplit(self.path)
+        if u.path != "/bible/done":
+            return self._reply(404, b"not found")
+        auth = self.headers.get("Authorization", "")
+        if not key or not hmac.compare_digest(auth.encode(), ("Bearer " + key).encode()):
+            return self._reply(401, b"unauthorized")
+        try:
+            index = int(parse_qs(u.query)["index"][0])
+        except Exception:
+            return self._reply(400, b"index required")
+        import bible
+
+        code, msg = bible.advance(config_fn(), index)
+        self._reply(code, msg.encode())
+
+    handler_cls.do_POST = do_POST
+    return handler_cls
+
+
+def start(tz_name_fn, config_fn=None):
     """Starts the server as a daemon thread; does nothing (with a warning) without VOICE_KEY."""
     key = os.environ.get("VOICE_KEY", "")
     if not key:
         log.warning("VOICE_KEY not set; voice server not started")
         return None
-    srv = ThreadingHTTPServer(("0.0.0.0", PORT), make_handler(key, tz_name_fn))
+    handler = make_handler(key, tz_name_fn)
+    if config_fn and os.environ.get("BIBLE_KEY"):
+        make_post_handler(handler, os.environ["BIBLE_KEY"], config_fn)
+    srv = ThreadingHTTPServer(("0.0.0.0", PORT), handler)
     threading.Thread(target=srv.serve_forever, daemon=True, name="voice").start()
     log.info("voice server listening on :%d", PORT)
     return srv

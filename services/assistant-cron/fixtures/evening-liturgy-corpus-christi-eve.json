@@ -1,0 +1,20 @@
+{
+ "mode": "evening",
+ "date": "2027-05-30",
+ "liturgy": {
+  "calapi": {
+   "date": "2027-05-30",
+   "season": "ordinary",
+   "season_week": 9,
+   "celebrations": [
+    {
+     "title": "9th Sunday in Ordinary Time",
+     "colour": "green",
+     "rank": "Sunday",
+     "rank_num": 2.6
+    }
+   ],
+   "weekday": "sunday"
+  }
+ }
+}

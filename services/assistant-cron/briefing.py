@@ -36,6 +36,8 @@ import yaml
 import markets
 import news
 import air
+import bible
+import catholic
 import rain
 import reminders
 import spoken
@@ -226,6 +228,13 @@ def sec_air(cfg, day, mode, state):
         raise SectionError(str(e))
 
 
+def sec_liturgy(cfg, day, mode, state):
+    """Today's liturgical day (morning) or a reminder for tomorrow (evening, None when nothing special)."""
+    if mode not in ("morning", "evening"):
+        raise SectionError("liturgy is for the morning and evening briefings")
+    return catholic.section(cfg, day, mode)
+
+
 def sec_news(cfg, day, mode, state):
     return news.candidates(cfg, SEARXNG_URL, state)
 
@@ -242,6 +251,7 @@ SECTIONS = [
     ("tasks", "Tasks", sec_tasks),
     ("weather", "Weather", sec_weather),
     ("air", "Air", sec_air),
+    ("liturgy", "Liturgy", sec_liturgy),
     ("news", "News", sec_news),
     ("markets", "Markets", sec_markets),
 ]
@@ -595,6 +605,8 @@ def push_lines(mode, data, failed, picks, cfg, items, title_n):
         if top_headline(picks):
             lines[0] += f" Top story: {top_headline(picks)}."
     elif mode == "morning":
+        if data.get("liturgy"):
+            lines.append(data["liturgy"]["line"])
         if "weather" in data:
             lines.append("WEATHER: " + weather_line(data["weather"], picks["clothing_tip"], mode))
         if "air" in data:
@@ -602,6 +614,8 @@ def push_lines(mode, data, failed, picks, cfg, items, title_n):
         if first_up(data):
             lines.append(first_up(data))
     else:
+        if data.get("liturgy"):
+            lines.append(data["liturgy"]["line"])
         if "calendar" in data or "tasks" in data:
             sched = build_schedule(data, mode)
             if not sched:
@@ -650,6 +664,8 @@ def render_chat(mode, day, data, failed, picks, cfg):
     out = [picks["greeting"], ""]
     sched = build_schedule(data, mode) if ("calendar" in data or "tasks" in data) else None
     if mode == "morning":
+        if data.get("liturgy"):
+            out += ["### Liturgy", data["liturgy"]["line"], ""]
         if "weather" in data:
             out += ["### Weather", weather_line(data["weather"], picks["clothing_tip"], mode), ""]
         if "air" in data:
@@ -666,6 +682,8 @@ def render_chat(mode, day, data, failed, picks, cfg):
         if table:
             out += [table, ""]
     else:
+        if data.get("liturgy"):
+            out += ["### Liturgy", data["liturgy"]["line"], ""]
         if sched is not None:
             out.append(f"### Tomorrow, {day:%a %d %b}")
             out += schedule_lines(sched) if sched else ["Tomorrow is clear, sir."]
@@ -793,7 +811,7 @@ def delete_old_chats(cfg):
 
 
 # Title prefixes of chats the assistant creates; all of them are kept in the chat_folder.
-CHAT_PREFIXES = [CHAT_PREFIX, "Reminder ·"]
+CHAT_PREFIXES = [CHAT_PREFIX, "Reminder ·", "Angelus ·", "Bible ·"]
 
 
 def tidy_chats(cfg):
@@ -843,9 +861,14 @@ def make_chat(cfg, mode, today, text, test=False, title=None, user_line=None):
 
 # ---------------------------------------------------------------------------- sending
 
-def push_ntfy(title, body):
+def push_ntfy(title, body, click="", actions=None):
+    """click = URL opened by tapping the push; actions = ntfy action buttons (list of dicts)."""
     url = os.environ.get("NTFY_URL", "http://ntfy:80").rstrip("/")
     payload = {"topic": os.environ["NTFY_TOPIC"], "title": title, "message": body}
+    if click:
+        payload["click"] = click
+    if actions:
+        payload["actions"] = actions
     r = requests.post(
         url, json=payload, headers={"Authorization": f"Bearer {os.environ['NTFY_TOKEN']}"}, timeout=20
     )
@@ -862,11 +885,13 @@ def _hdr(text) -> str:
         return "=?UTF-8?B?" + base64.b64encode(text.encode("utf-8")).decode() + "?="
 
 
-def push_ntfy_audio(title, body, mp3, filename):
+def push_ntfy_audio(title, body, mp3, filename, click=""):
     """Publishes the push with the MP3 as an attachment: file as the request body, text in headers."""
     url = os.environ.get("NTFY_URL", "http://ntfy:80").rstrip("/") + "/" + os.environ["NTFY_TOPIC"]
     headers = {"Authorization": f"Bearer {os.environ['NTFY_TOKEN']}", "Title": _hdr(title),
                "Message": _hdr(body), "Filename": filename, "Content-Type": "audio/mpeg"}
+    if click:
+        headers["Click"] = click
     r = requests.put(url, data=mp3, headers=headers, timeout=60)
     r.raise_for_status()
     return r.json()
@@ -876,17 +901,17 @@ def push_email(title, body):
     make("gmail_api", "send_to_self").send_to_self(title, body)
 
 
-def send(cfg, title, body, audio=None, filename="briefing.mp3"):
+def send(cfg, title, body, audio=None, filename="briefing.mp3", click="", actions=None):
     if cfg.get("channel", "ntfy") != "email":
         if audio:
             try:
-                push_ntfy_audio(title, body, audio, filename)
+                push_ntfy_audio(title, body, audio, filename, click)
                 log.info("sent via ntfy with audio (%d KB)", len(audio) // 1024)
                 return
             except Exception as e:
                 log.warning("audio push failed (%s); sending the text push", cut(e, 120))
         try:
-            push_ntfy(title, body)
+            push_ntfy(title, body, click, actions)
             log.info("sent via ntfy")
             return
         except Exception as e:
@@ -947,6 +972,13 @@ def run(mode=None, dry_run=False, no_model=False, fixture=None, chat=False, show
         more, more_failed = gather(cfg, mode, day, state, skip=("calendar",) if mode == "office" else ())
         data.update(more)
         failed += more_failed
+    if fixture and data.get("liturgy") is not None:  # the fixture holds calapi's record; the rules run for real
+        try:
+            data["liturgy"] = catholic.section(cfg, day, mode, fx=data["liturgy"])
+        except Exception as e:
+            data.pop("liturgy")
+            failed.append("Liturgy")
+            log.warning("section liturgy: FAILED %s", cut(e, 90))
     number_items(data)
     picks, source = get_picks(cfg, data, mode, day, today, use_model=not no_model)
     log.info("picks from %s", source)
@@ -1009,9 +1041,10 @@ def scheduler():
     last_reminders = 0.0
     last_rain = 0.0
     last_air = 0.0
+    memo = {}  # catholic / bible pushes: what was done today
     log.info("scheduler started")
     try:
-        voice.start(lambda: load_config()["timezone"])
+        voice.start(lambda: load_config()["timezone"], load_config)
     except Exception as e:
         log.warning("voice server not started (%s)", cut(e, 120))
     if os.environ.get("ULTRON_API_KEY"):
@@ -1044,6 +1077,8 @@ def scheduler():
             if aa["enabled"] and time.monotonic() - last_air >= float(aa["check_minutes"]) * 60:
                 last_air = time.monotonic()
                 air.check(sys.modules[__name__], cfg, now)
+            catholic.tick(sys.modules[__name__], cfg, now, memo)  # Angelus 12:00 (no quiet hours)
+            bible.tick(sys.modules[__name__], cfg, now, memo)     # Bible plan 22:30 (no quiet hours)
         except Exception:
             log.exception("scheduler loop error")
         time.sleep(20)
@@ -1065,6 +1100,10 @@ def main():
     ap.add_argument("--reminders", action="store_true", help="check time-to-leave reminders once")
     ap.add_argument("--rain", action="store_true", help="check for a rain alert once")
     ap.add_argument("--air", action="store_true", help="check for an air alert once")
+    ap.add_argument("--angelus", action="store_true", help="send (or with --dry-run print) today's Angelus push")
+    ap.add_argument("--bible", action="store_true", help="send (or with --dry-run print) the Bible plan's push")
+    ap.add_argument("--bible-done", action="store_true", help="what the Done button does: move the Bible bookmark (see --index)")
+    ap.add_argument("--index", type=int, help="--bible-done: the reading index the button carries (default: the current one)")
     ap.add_argument("--now", help="fake clock, local time like 2026-11-24T13:20 (briefings, --reminders, --rain and --air)")
     ap.add_argument("--state", help="state file (dry runs default to a temp test file)")
     args = ap.parse_args()
@@ -1097,6 +1136,29 @@ def main():
         air.check(sys.modules[__name__], cfg, now,
                   state_path=Path(args.state) if args.state else air.STATE_PATH,
                   dry_run=args.dry_run, fixture=args.fixture)
+        return
+    if args.angelus:
+        if not args.dry_run and not catholic.settings(cfg)["enabled"]:
+            ap.error("catholic features are disabled in config.yaml; use --dry-run")
+        if args.dry_run and not args.state:
+            args.state = os.path.join(tempfile.gettempdir(), "catholic-dryrun-state.json")
+        catholic.angelus(sys.modules[__name__], cfg, now,
+                         state_path=Path(args.state) if args.state else catholic.STATE_PATH, dry_run=args.dry_run,
+                         no_model=args.no_model, fixture=args.fixture, chat=args.chat, no_audio=args.no_audio,
+                         show_chat=args.show_chat)
+        return
+    if args.bible or args.bible_done:
+        if not args.dry_run and not bible.settings(cfg)["enabled"]:
+            ap.error("the Bible plan is disabled in config.yaml; use --dry-run")
+        if args.dry_run and not args.state:
+            args.state = os.path.join(tempfile.gettempdir(), "bible-dryrun-state.json")
+        sp = Path(args.state) if args.state else bible.STATE_PATH
+        if args.bible_done:
+            idx = args.index if args.index is not None else bible.load_state(sp)["index"]
+            print("DONE:", *bible.advance(cfg, idx, sp), f"(state {sp}: {bible.load_state(sp)})")
+        else:
+            bible.push(sys.modules[__name__], cfg, now, state_path=sp, dry_run=args.dry_run, fixture=args.fixture,
+                       chat=args.chat, show_chat=args.show_chat)
         return
     if args.fixture and not args.dry_run:
         ap.error("--fixture only works with --dry-run (it never sends)")
