@@ -596,6 +596,12 @@ def angelus(B, cfg, now, *, state_path=STATE_PATH, dry_run=False, no_model=False
     if err:
         skip(err)
         return None
+    if mp3:  # also served at /voice/angelus.mp3 for the 12:05 iPhone Shortcut; must never block the push
+        try:
+            import voice
+            voice.save(day, mp3, script, name="angelus")
+        except Exception as e:
+            log.warning("angelus: clip not saved for the Shortcut (%s)", cut(e, 100))
     try:
         B.send(cfg, title, body, mp3, f"angelus-{day.isoformat()}.mp3", click=click)
     except Exception:
