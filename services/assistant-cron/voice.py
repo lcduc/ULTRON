@@ -3,7 +3,7 @@ over the tailnet.
 
 GET /voice/evening.mp3 with "Authorization: Bearer <VOICE_KEY>" returns the evening clip, but only if it covers
 today or tomorrow (the evening clip covers the next day, so it stays valid after midnight). GET /voice/angelus.mp3
-returns today's Angelus clip (today only). GET /voice/health returns "ok" without auth.
+returns the Angelus clip for 22 hours after it was made. GET /voice/health returns "ok" without auth.
 POST /bible/done?index=N with "Authorization: Bearer <BIBLE_KEY>" moves the Bible plan's bookmark past reading N
 (the Done button of the 22:30 push; see bible.py). Everything else is 404.
 """
@@ -26,6 +26,9 @@ PORT = 8090
 
 
 CLIPS = {"evening": 1, "angelus": 0}  # clip name -> how many days past today it may cover
+# The Angelus clip is served for this long after it was made (instead of "today only"), so the Shortcut can be
+# tested at any time; 22 h keeps a clip sent late (up to 14:00) from playing at the next day's 12:05.
+ANGELUS_MAX_AGE = 22 * 3600
 
 
 def save(day, mp3, script_text, directory=None, name="evening"):
@@ -40,13 +43,18 @@ def save(day, mp3, script_text, directory=None, name="evening"):
 
 
 def todays_clip(tz, directory=None, name="evening"):
-    """Path of the clip if the day it covers is today (or, for the evening clip, tomorrow) in tz, else None."""
+    """Path of the clip if it is current, else None: the evening clip covers today or tomorrow (in tz),
+    the Angelus clip was made less than ANGELUS_MAX_AGE ago."""
     d = Path(directory or VOICE_DIR)
     try:
-        covers = date.fromisoformat(json.loads((d / f"{name}.json").read_text(encoding="utf-8"))["date"])
-        today = datetime.now(tz).date()
-        if not 0 <= (covers - today).days <= CLIPS[name]:
-            return None
+        meta = json.loads((d / f"{name}.json").read_text(encoding="utf-8"))
+        if name == "angelus":
+            if not 0 <= time.time() - float(meta["made"]) < ANGELUS_MAX_AGE:
+                return None
+        else:
+            covers = date.fromisoformat(meta["date"])
+            if not 0 <= (covers - datetime.now(tz).date()).days <= CLIPS[name]:
+                return None
         p = d / f"{name}.mp3"
         return p if p.is_file() else None
     except Exception:
