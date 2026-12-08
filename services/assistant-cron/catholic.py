@@ -557,25 +557,18 @@ def angelus(B, cfg, now, *, state_path=STATE_PATH, dry_run=False, no_model=False
     ref = gospel_ref(gosp)
     title = f"Angelus · {short_day(day)}"
     body = f"“{verse}” ({ref})" + (f"\n\n{reflection}" if reflection else "")
-    chat_text = readings_markdown(ld, day, [gosp], f"> “{verse}” ({ref})" + (f"\n\n{reflection}" if reflection else ""))
-    cid = ""
-    if not dry_run or chat:
-        cid = B.make_chat(cfg, "angelus", day, chat_text, test=dry_run or bool(fixture), title=title + (" · test" if dry_run or fixture else ""),
-                          user_line="Angelus") if os.environ.get("ULTRON_API_KEY") else ""
-    click = chat_url(cid)
+    # No chat and no tap link: the push itself is the whole Angelus.
     if dry_run:
-        print(f"TITLE: {title}\nCLICK: {click or '(the chat link; none in a dry run without --chat)'}\nCHAT_ID: {cid}\n"
+        print(f"TITLE: {title}\n"
               f"DAY: {ld['title']} | {ld['label'] or '-'} | {ld['colour'] or '-'}\nMODEL: {source}; VERSE: {note}\n"
               f"---\n{body}\n---\n({len(body)} chars)")
-        if show_chat:
-            print("=== CHAT ===\n" + chat_text)
         return None
     err = commit(state, kind, now, state_path)
     if err:
         skip(err)
         return None
     try:
-        B.send(cfg, title, body, click=click)
+        B.send(cfg, title, body)
     except Exception:
         log.exception("angelus push failed (not retried)")
     log.info("angelus sent (%s)", note)
