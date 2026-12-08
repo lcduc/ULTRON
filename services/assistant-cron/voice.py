@@ -1,9 +1,7 @@
-"""Spoken clips (the evening briefing, the noon Angelus), saved to the state volume and served to the phone
-over the tailnet.
+"""Tonight's spoken briefing, saved to the state volume and served to the phone over the tailnet.
 
-GET /voice/evening.mp3 with "Authorization: Bearer <VOICE_KEY>" returns the evening clip, but only if it covers
-today or tomorrow (the evening clip covers the next day, so it stays valid after midnight). GET /voice/angelus.mp3
-returns the Angelus clip for 22 hours after it was made. GET /voice/health returns "ok" without auth.
+GET /voice/evening.mp3 with "Authorization: Bearer <VOICE_KEY>" returns the clip, but only if it covers
+today or tomorrow (the evening clip covers the next day, so it stays valid after midnight). GET /voice/health returns "ok" without auth.
 POST /bible/done?index=N with "Authorization: Bearer <BIBLE_KEY>" moves the Bible plan's bookmark past reading N
 (the Done button of the 22:30 push; see bible.py). Everything else is 404.
 """
@@ -25,37 +23,26 @@ VOICE_DIR = Path(os.environ.get("VOICE_DIR", "/app/state/voice"))
 PORT = 8090
 
 
-CLIPS = {"evening": 1, "angelus": 0}  # clip name -> how many days past today it may cover
-# The Angelus clip is served for this long after it was made (instead of "today only"), so the Shortcut can be
-# tested at any time; 22 h keeps a clip sent late (up to 14:00) from playing at the next day's 12:05.
-ANGELUS_MAX_AGE = 22 * 3600
-
-
-def save(day, mp3, script_text, directory=None, name="evening"):
-    """Atomically writes <name>.mp3 and <name>.json (day = the day the clip covers)."""
+def save(day, mp3, script_text, directory=None):
+    """Atomically writes evening.mp3 and evening.json (day = the day the briefing covers)."""
     d = Path(directory or VOICE_DIR)
     d.mkdir(parents=True, exist_ok=True)
     meta = {"date": day.isoformat(), "made": int(time.time()), "script": script_text}
-    for fname, data in ((f"{name}.mp3", mp3), (f"{name}.json", json.dumps(meta, ensure_ascii=False).encode("utf-8"))):
-        tmp = d / (fname + ".tmp")
+    for name, data in (("evening.mp3", mp3), ("evening.json", json.dumps(meta, ensure_ascii=False).encode("utf-8"))):
+        tmp = d / (name + ".tmp")
         tmp.write_bytes(data)
-        os.replace(tmp, d / fname)
+        os.replace(tmp, d / name)
 
 
-def todays_clip(tz, directory=None, name="evening"):
-    """Path of the clip if it is current, else None: the evening clip covers today or tomorrow (in tz),
-    the Angelus clip was made less than ANGELUS_MAX_AGE ago."""
+def todays_clip(tz, directory=None):
+    """Path of the clip if the day it covers is today or tomorrow (in tz), else None."""
     d = Path(directory or VOICE_DIR)
     try:
-        meta = json.loads((d / f"{name}.json").read_text(encoding="utf-8"))
-        if name == "angelus":
-            if not 0 <= time.time() - float(meta["made"]) < ANGELUS_MAX_AGE:
-                return None
-        else:
-            covers = date.fromisoformat(meta["date"])
-            if not 0 <= (covers - datetime.now(tz).date()).days <= CLIPS[name]:
-                return None
-        p = d / f"{name}.mp3"
+        covers = date.fromisoformat(json.loads((d / "evening.json").read_text(encoding="utf-8"))["date"])
+        today = datetime.now(tz).date()
+        if covers not in (today, today + timedelta(days=1)):
+            return None
+        p = d / "evening.mp3"
         return p if p.is_file() else None
     except Exception:
         return None
@@ -82,13 +69,12 @@ def make_handler(key, tz_name_fn, directory=None):
             path = self.path.split("?", 1)[0]
             if path == "/voice/health":
                 return self._reply(200, b"ok")
-            name = path[len("/voice/"):-len(".mp3")] if path.startswith("/voice/") and path.endswith(".mp3") else ""
-            if name not in CLIPS:
+            if path != "/voice/evening.mp3":
                 return self._reply(404, b"not found")
             auth = self.headers.get("Authorization", "")
             if not hmac.compare_digest(auth.encode(), ("Bearer " + key).encode()):
                 return self._reply(401, b"unauthorized")
-            clip = todays_clip(ZoneInfo(tz_name_fn()), directory, name)
+            clip = todays_clip(ZoneInfo(tz_name_fn()), directory)
             if clip is None:
                 return self._reply(404, b"not ready")
             self._reply(200, clip.read_bytes(), "audio/mpeg")

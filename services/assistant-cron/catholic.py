@@ -1,5 +1,5 @@
 """Catholic daily features: the liturgy line in the morning and evening briefings, the Angelus push
-(a Gospel verse, a short reflection and a voice clip).
+(a Gospel verse and a short reflection, text only).
 Used by briefing.py (sections "liturgy", the scheduler and the --angelus flag).
 
 Code decides everything except the reflection text. Sources: Evangelizo (readings, English, no key),
@@ -27,7 +27,6 @@ from pathlib import Path
 
 import requests
 
-import spoken
 
 log = logging.getLogger("catholic")
 
@@ -453,19 +452,6 @@ def model_answer(cfg, B, system, user, *, dry_run=False):
         time.sleep(60)
 
 
-def spoken_ref(ref) -> str:
-    """'Matthew 4:18-22' -> 'Matthew chapter 4, verses 18 to 22'."""
-    ref = re.sub(r"(\d+):(\d+)[a-z]?-(\d+)[a-z]?", r"chapter \1, verses \2 to \3", ref)
-    return re.sub(r"(\d+):(\d+)[a-z]?", r"chapter \1, verse \2", ref)
-
-
-def angelus_script(ref, verse, reflection) -> str:
-    """What Kokoro reads: the reference, the verse, then the reflection."""
-    bits = [f"The Gospel, {spoken_ref(ref)}", verse] + ([reflection] if reflection else [])
-    bits = [b.replace(";", ",").replace(":", ",") for b in bits]  # clean() would drop them and run the words together
-    return " ".join(spoken.clean(b, 1000) + "." for b in bits if spoken.clean(b, 1000))
-
-
 def chat_url(cid) -> str:
     base = os.environ.get("ULTRON_PUBLIC_URL", "").strip().rstrip("/")
     return f"{base}/c/{cid}" if base and cid else ""
@@ -572,13 +558,6 @@ def angelus(B, cfg, now, *, state_path=STATE_PATH, dry_run=False, no_model=False
     title = f"Angelus · {short_day(day)}"
     body = f"“{verse}” ({ref})" + (f"\n\n{reflection}" if reflection else "")
     chat_text = readings_markdown(ld, day, [gosp], f"> “{verse}” ({ref})" + (f"\n\n{reflection}" if reflection else ""))
-    script = angelus_script(ref, verse, reflection)
-    mp3 = None
-    if spoken.settings(cfg)["enabled"] and not no_audio:
-        try:
-            mp3 = spoken.synth(cfg, script)
-        except Exception as e:
-            log.warning("angelus: no audio (%s); text push only", cut(e, 120))
     cid = ""
     if not dry_run or chat:
         cid = B.make_chat(cfg, "angelus", day, chat_text, test=dry_run or bool(fixture), title=title + (" · test" if dry_run or fixture else ""),
@@ -587,8 +566,7 @@ def angelus(B, cfg, now, *, state_path=STATE_PATH, dry_run=False, no_model=False
     if dry_run:
         print(f"TITLE: {title}\nCLICK: {click or '(the chat link; none in a dry run without --chat)'}\nCHAT_ID: {cid}\n"
               f"DAY: {ld['title']} | {ld['label'] or '-'} | {ld['colour'] or '-'}\nMODEL: {source}; VERSE: {note}\n"
-              f"SPOKEN: {script} ({len(script.split())} words; "
-              + (f"audio {len(mp3)} bytes)" if mp3 else "no audio)") + f"\n---\n{body}\n---\n({len(body)} chars)")
+              f"---\n{body}\n---\n({len(body)} chars)")
         if show_chat:
             print("=== CHAT ===\n" + chat_text)
         return None
@@ -596,14 +574,8 @@ def angelus(B, cfg, now, *, state_path=STATE_PATH, dry_run=False, no_model=False
     if err:
         skip(err)
         return None
-    if mp3:  # also served at /voice/angelus.mp3 for the 12:05 iPhone Shortcut; must never block the push
-        try:
-            import voice
-            voice.save(day, mp3, script, name="angelus")
-        except Exception as e:
-            log.warning("angelus: clip not saved for the Shortcut (%s)", cut(e, 100))
     try:
-        B.send(cfg, title, body, mp3, f"angelus-{day.isoformat()}.mp3", click=click)
+        B.send(cfg, title, body, click=click)
     except Exception:
         log.exception("angelus push failed (not retried)")
     log.info("angelus sent (%s)", note)
