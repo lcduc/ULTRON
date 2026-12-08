@@ -2,10 +2,9 @@
 
 Order: Mark, Matthew, Luke, John, Acts, then Romans to Revelation. Each reading is up to
 bible.chapters_per_day consecutive chapters of ONE book (a book's last single chapter is added to the
-reading before it, so a reading can have one more). The plan is a bookmark, not a calendar: the push
-always shows the next unread reading, so a missed day repeats it. The bookmark moves only when you tap
-"Done" on the push: the button POSTs to the voice server's /bible/done (see voice.py), with the reading's
-index so a second tap cannot skip a reading. After the last reading one "finished" push goes out and the
+reading before it, so a reading can have one more). One reading per day: each push moves the bookmark to
+the next reading, and the push has no buttons. (advance() and the voice server's /bible/done, the old
+"Done" button, are kept but no push uses them.) After the last reading one "finished" push goes out and the
 plan stops (bible.restart: true starts again from Mark).
 
 State file (fail closed: if it cannot be read or written nothing is sent and nothing moves):
@@ -229,10 +228,8 @@ def push(B, cfg, now, *, state_path=STATE_PATH, dry_run=False, fixture=None, cha
         if texts and (not dry_run or chat) and os.environ.get("ULTRON_API_KEY"):
             cid = B.make_chat(cfg, "bible", now.date(), chat_text(item, texts, s["translation"]),
                               test=dry_run or bool(fx), title=title + (" · test" if dry_run or fx else ""), user_line=label(item))
-        acts = None
+        acts = []  # no Done/Snooze buttons: the bookmark moves by itself after each daily push
     click = catholic.chat_url(cid)
-    if acts is None:
-        acts = actions_for(cfg, st["index"], title, body, click, redact=dry_run)
     if dry_run:
         print(f"TITLE: {title}\nCLICK: {click or '(the chat link; none in a dry run without --chat, or no text)'}\nCHAT_ID: {cid}")
         if item:
@@ -250,6 +247,8 @@ def push(B, cfg, now, *, state_path=STATE_PATH, dry_run=False, fixture=None, cha
                 fresh["finished_sent"] = True
             if restarted:
                 fresh.update(index=0, finished_sent=False)
+            if not finished:  # one reading per day: tomorrow's push is the next one
+                fresh["index"] += 1
             catholic.save_state(state_path, fresh)
     except Exception as e:
         log.warning("bible: state file not writable (%s); sending nothing", catholic.cut(e, 100))
