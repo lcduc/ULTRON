@@ -290,46 +290,82 @@ def holy_day_name(cfg, d):
     return None
 
 
+ORDINAL_WORDS = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth",
+                 "eleventh", "twelfth", "thirteenth", "fourteenth", "fifteenth", "sixteenth", "seventeenth",
+                 "eighteenth", "nineteenth", "twentieth"]
+
+
+def the_name(title) -> str:
+    """'The Ascension' -> 'the Ascension' (for use inside a sentence)."""
+    return "the " + title[4:] if title.startswith("The ") else title
+
+
+def spoken_title(title) -> str:
+    """'Wednesday, 2nd week of Advent' -> 'Wednesday of the second week of Advent'."""
+    m = re.match(r"^(\w+), (\d+)(?:st|nd|rd|th) week (of|in) (.+)$", title)
+    if not m:
+        return title
+    n = int(m.group(2))
+    word = ORDINAL_WORDS[n - 1] if 1 <= n <= len(ORDINAL_WORDS) else f"{n}th"
+    return f"{m.group(1)} of the {word} week {m.group(3)} {m.group(4)}"
+
+
 def morning_line(ld) -> str:
-    bits = [b for b in (ld["label"], ld["colour"]) if b]
-    return f"TODAY: {ld['title']}" + (f" ({', '.join(bits)})" if bits else "") + "."
+    """One sentence: 'Today is the feast of Saint Andrew the Apostle; the vestments are red.'"""
+    if ld["label"]:
+        line = f"Today is the {ld['label'].lower()} of {the_name(ld['title'])}"
+        return line + (f"; the vestments are {ld['colour']}." if ld["colour"] else ".")
+    return f"Today is {spoken_title(ld['title'])}."
 
 
 def evening_line(cfg, d, ld):
-    """The reminder for tomorrow (day d) or None. `ld` may be None when no source answered: the
-    rules that need only arithmetic still work."""
+    """The reminder for tomorrow (day d) as {"kind", "name", "line"} or None. kind is holyday, fast,
+    lent_friday, solemnity or feast. `ld` may be None when no source answered: the rules that need
+    only arithmetic still work."""
     s = settings(cfg)
+
+    def out(kind, name, line):
+        return {"kind": kind, "name": name, "line": line}
+
     name = holy_day_name(cfg, d)
     if name:
-        return f"TOMORROW: {name}, a holy day of obligation, sir."
+        return out("holyday", name, f"A reminder, sir: tomorrow is {the_name(name)}, a holy day of obligation.")
     kept = ash_wednesday(d.year, cfg)[1]
     if d in (kept, good_friday(d.year)):
-        return f"TOMORROW: {'Ash Wednesday' if d == kept else 'Good Friday'}, a day of fasting and abstinence, sir."
+        nm = "Ash Wednesday" if d == kept else "Good Friday"
+        return out("fast", nm, f"A reminder, sir: tomorrow is {nm}, a day of fasting and abstinence.")
     solemn = bool(ld) and ld["label"] == "Solemnity"
     if s["lent_fridays"] and d.weekday() == 4 and in_lent(d, cfg) and not solemn:
-        return "TOMORROW: Friday of Lent, abstinence from meat, sir."
+        return out("lent_friday", "Friday of Lent", "Tomorrow is a Friday of Lent, so no meat, sir.")
     if ld is None:
         return None
     if d.weekday() == 6:  # ordinary Sundays get no reminder
-        return f"TOMORROW: {ld['title']} ({ld['label']})." if ld["label"] in ("Solemnity", "Feast") else None
-    return f"TOMORROW: {ld['title']} (Solemnity)." if solemn else None
+        if ld["label"] in ("Solemnity", "Feast"):
+            return out(ld["label"].lower(), ld["title"],
+                       f"A reminder, sir: tomorrow is the {ld['label'].lower()} of {the_name(ld['title'])}.")
+        return None
+    return out("solemnity", ld["title"], f"A reminder, sir: tomorrow is the solemnity of {the_name(ld['title'])}.") if solemn else None
 
 
 def section(cfg, day, mode, fx=None):
-    """The briefing section "liturgy": {"line": text, "title": ...} or None (evening, nothing special).
-    Raises if the day cannot be determined and no arithmetic rule applies."""
+    """The briefing section "liturgy": {"line": sentence, "title", "label", "colour", "kind", "name"} or None
+    (evening, nothing special). Raises if the day cannot be determined and no arithmetic rule applies."""
     if mode == "morning":
         ld = day_info(cfg, day, fx)
-        return {"line": morning_line(ld), "title": ld["title"]}
+        return {"line": morning_line(ld), "title": ld["title"], "label": ld["label"], "colour": ld["colour"],
+                "kind": "day", "name": ld["title"]}
     ld, err = None, None
     try:
         ld = day_info(cfg, day, fx)
     except Exception as e:
         err = e
-    line = evening_line(cfg, day, ld)
-    if line is None and err is not None:
+    ev = evening_line(cfg, day, ld)
+    if ev is None and err is not None:
         raise ValueError("liturgical calendar unavailable")
-    return {"line": line, "title": ld["title"] if ld else ""} if line else None
+    if not ev:
+        return None
+    return {"line": ev["line"], "title": ld["title"] if ld else "", "label": ld["label"] if ld else "",
+            "colour": ld["colour"] if ld else "", "kind": ev["kind"], "name": ev["name"]}
 
 
 # ---------------------------------------------------------------------------- state (fail closed)

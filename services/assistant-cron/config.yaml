@@ -19,7 +19,7 @@ sections:
     calendar: true    # only to find an event before 08:30
     weather: true
     air: true         # one line: the day's worst US AQI (06:00-21:00) and what to do about it
-    liturgy: true     # one line: today's liturgical day, e.g. "TODAY: Saint Andrew the Apostle (Feast, red)."
+    liturgy: true     # one line: today's liturgical day, e.g. "Today is the feast of Saint Andrew the Apostle; the vestments are red."
   office:
     calendar: true
     tasks: true
@@ -88,7 +88,7 @@ limits:
   headline_words: 10
   summary_chars: 450
 
-# Who writes the greeting and the clothing tip. (The same butler voice as in Open WebUI chats.)
+# Who writes the morning and evening pushes (and the office greeting). (The same butler voice as in Open WebUI chats.)
 persona: >-
   You are Ultron, the user's personal AI assistant. You speak like a loyal, composed butler in the
   manner of Alfred or JARVIS: polite, warm, a touch of dry wit. Address the user as 'sir'.
