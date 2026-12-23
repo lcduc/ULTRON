@@ -13,6 +13,10 @@ times:
   office: "08:30"
   evening: "21:00"
 
+# The two pushes with a voice clip (evening and Angelus) are prepared this many minutes early, clip included,
+# and sent exactly on time. Calendar changes made after that are not in the evening briefing.
+prepare_minutes: 15
+
 # Which parts go into each briefing. (Mail is no longer part of any briefing.)
 sections:
   morning:
@@ -32,13 +36,13 @@ sections:
     liturgy: true     # a line ONLY when tomorrow is special: holy day, fasting, Lent Friday, solemnity (see catholic:)
 
 # The evening push also carries a short MP3 read in Ultron's voice (Kokoro text-to-speech): tomorrow's
-# schedule and weather, written by code. If the audio fails, the normal text push goes out alone.
+# schedule and weather, written by code. The noon Angelus has a clip too. If the audio fails, the normal text push goes out alone.
 # enabled: false = text only, exactly as before.
 spoken:
   enabled: true
   voice: bm_lewis
   max_items: 6      # schedule items read out, then "and N more"
-  attach_to_push: false   # true = the 21:00 push also carries the MP3 (the iPhone Shortcut fetches it otherwise)
+  attach_to_push: false   # true = both pushes also carry the MP3 (the iPhone Shortcuts fetch it otherwise)
 
 # The office briefing is skipped on days not listed here, on Vietnamese public holidays, and on days
 # with an all-day event whose title contains one of these words (any case, whole words).
@@ -158,8 +162,8 @@ air_alerts:
 # is down the day title comes from Evangelizo (no colour). Quiet hours do not apply to the Angelus.
 # - Angelus: a push at `angelus` (sent until `angelus_until` if the PC was off): a key verse of today's Gospel,
 #   a short reflection written by the model (code checks the verse is really in the Gospel, else it uses the
-#   Gospel's first sentence; a bad reflection means the verse alone) and a Kokoro voice clip (spoken.voice).
-#   Tapping it opens a chat with the Gospel. Sent once a day (state: /app/state/catholic.json, fail closed).
+#   Gospel's first sentence; a bad reflection means the verse alone) and a Kokoro voice clip (spoken.voice)
+#   for the iPhone Shortcut. No chat and no tap link. Sent once a day (state: /app/state/catholic.json, fail closed).
 # - The briefing lines come from sections.morning.liturgy / sections.evening.liturgy above.
 # - vietnam: true applies the Vietnamese rules below: Epiphany and Corpus Christi on the Sunday, the Vietnamese
 #   Martyrs (24 Nov) as a solemnity, Ash Wednesday moved when it falls on Tet day 1-3 (to Tet day 4).

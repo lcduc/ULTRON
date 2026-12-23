@@ -1,5 +1,5 @@
 """Catholic daily features: the liturgy line in the morning and evening briefings, the Angelus push
-(a Gospel verse and a short reflection, text only).
+(a Gospel verse and a short reflection, plus a voice clip served by voice.py).
 Used by briefing.py (sections "liturgy", the scheduler and the --angelus flag).
 
 Code decides everything except the reflection text. Sources: Evangelizo (readings, English, no key),
@@ -20,6 +20,7 @@ import logging
 import os
 import re
 import tempfile
+import threading
 import time
 import unicodedata
 from datetime import date, datetime, timedelta
@@ -27,6 +28,8 @@ from pathlib import Path
 
 import requests
 
+import spoken
+import voice
 
 log = logging.getLogger("catholic")
 
@@ -521,6 +524,19 @@ def gather(cfg, day, fx):
     return ld, fetch_readings(ld["readings_date"])
 
 
+def spoken_ref(ref) -> str:
+    """'Matthew 4:18-22' -> 'Matthew chapter 4, verses 18 to 22'."""
+    ref = re.sub(r"(\d+):(\d+)[a-z]?-(\d+)[a-z]?", r"chapter \1, verses \2 to \3", ref)
+    return re.sub(r"(\d+):(\d+)[a-z]?", r"chapter \1, verse \2", ref)
+
+
+def angelus_script(ref, verse, reflection) -> str:
+    """What Kokoro reads: the reference, the verse, then the reflection."""
+    bits = [f"The Gospel, {spoken_ref(ref)}", verse] + ([reflection] if reflection else [])
+    bits = [b.replace(";", ",").replace(":", ",") for b in bits]  # clean() would drop them and run the words together
+    return " ".join(spoken.clean(b, 1000) + "." for b in bits if spoken.clean(b, 1000))
+
+
 def short_day(d) -> str:
     return f"{d:%a} {d.day} {d:%b}"
 
@@ -550,9 +566,12 @@ def commit(state, kind, now, state_path):
 
 
 def angelus(B, cfg, now, *, state_path=STATE_PATH, dry_run=False, no_model=False, fixture=None, chat=False,
-            no_audio=False, show_chat=False):
-    """Sends (or, in a dry run, prints) today's Angelus push. Returns "sent", "done" (already sent) or None."""
+            no_audio=False, show_chat=False, send_at=None, latest=None):
+    """Sends (or, in a dry run, prints) today's Angelus push. Returns "sent", "done" (already sent) or None.
+    send_at / latest: prepare everything now, clip included, but hold the push until send_at (never after latest)."""
     kind = "angelus"
+    cfg = {**cfg, "catholic": {**(cfg.get("catholic") or {}),
+                               "model_wait_minutes": B.model_wait(settings(cfg)["model_wait_minutes"], send_at)}}
 
     def skip(reason):
         log.info("angelus: %s", reason)
@@ -593,18 +612,36 @@ def angelus(B, cfg, now, *, state_path=STATE_PATH, dry_run=False, no_model=False
     ref = gospel_ref(gosp)
     title = f"Angelus · {short_day(day)}"
     body = f"“{verse}” ({ref})" + (f"\n\n{reflection}" if reflection else "")
+    script = angelus_script(ref, verse, reflection)
+    mp3 = None
+    if spoken.settings(cfg)["enabled"] and not no_audio:
+        try:
+            mp3 = spoken.synth(cfg, script)
+        except Exception as e:
+            log.warning("angelus: no audio (%s); text push only", cut(e, 120))
     # No chat and no tap link: the push itself is the whole Angelus.
     if dry_run:
         print(f"TITLE: {title}\n"
               f"DAY: {ld['title']} | {ld['label'] or '-'} | {ld['colour'] or '-'}\nMODEL: {source}; VERSE: {note}\n"
-              f"---\n{body}\n---\n({len(body)} chars)")
+              f"SPOKEN: {script} ({len(script.split())} words; " + (f"audio {len(mp3)} bytes)" if mp3 else "no audio)")
+              + f"\n---\n{body}\n---\n({len(body)} chars)")
         return None
+    if mp3 and not fixture:  # for the iPhone Shortcut; must never block the push
+        try:
+            voice.save(day, mp3, script, name="angelus")
+        except Exception as e:
+            log.warning("angelus: clip not saved (%s)", cut(e, 100))
+    if send_at:
+        log.info("angelus ready; sending at %s", send_at.strftime("%H:%M"))
+        if not B.wait_until(send_at, latest):
+            skip("too old to send (was the PC asleep?); dropped")
+            return None
     err = commit(state, kind, now, state_path)
     if err:
         skip(err)
         return None
     try:
-        B.send(cfg, title, body)
+        B.send(cfg, title, body, mp3 if spoken.settings(cfg)["attach_to_push"] else None, f"angelus-{day.isoformat()}.mp3")
     except Exception:
         log.exception("angelus push failed (not retried)")
     log.info("angelus sent (%s)", note)
@@ -613,34 +650,46 @@ def angelus(B, cfg, now, *, state_path=STATE_PATH, dry_run=False, no_model=False
 
 # ---------------------------------------------------------------------------- scheduler
 
-def due(cfg, kind, now) -> bool:
+def window(cfg, kind, now):
+    """(send time, last time it may still be sent) today, or None when the push is off."""
     s = settings(cfg)
-    t, until = s[kind], s[kind + "_until"]
-    if not t:
-        return False
+    if not s[kind]:
+        return None
 
     def at(hhmm):
         h, m = map(int, hhmm.split(":"))
         return now.replace(hour=h, minute=m, second=0, microsecond=0)
-    return at(t) <= now <= at(until).replace(second=59)
+    return at(s[kind]), at(s[kind + "_until"]).replace(second=59)
 
 
 def tick(B, cfg, now, memo):
-    """Called every scheduler loop. memo is a dict kept by the scheduler: after a send (or an
-    'already sent today') the kind is left alone for the rest of the day; after any other outcome it
-    is tried again after retry_minutes. Never raises."""
+    """Called every scheduler loop. Prepares the push prepare_minutes early in a thread, which sends it on the
+    minute. memo is a dict kept by the scheduler: while the thread runs, and after a send (or an 'already sent
+    today'), the kind is left alone for the rest of the day; after any other outcome it is tried again after
+    retry_minutes. Never raises."""
     s = settings(cfg)
     if not s["enabled"]:
         return
     for kind, fn in (("angelus", angelus),):
         try:
-            if not due(cfg, kind, now):
+            w = window(cfg, kind, now)
+            if not w or not w[0] - B.prepare_lead(cfg) <= now <= w[1]:
                 continue
             day, nxt = memo.get(kind, (None, 0))
             if day == now.date() and time.monotonic() < nxt:
                 continue
-            res = fn(B, cfg, now)
-            memo[kind] = (now.date(), float("inf") if res == "sent" or res == "done" else time.monotonic() + float(s["retry_minutes"]) * 60)
+            memo[kind] = (now.date(), float("inf"))
+            threading.Thread(target=_attempt, args=(B, cfg, now, memo, kind, fn, w), daemon=True, name=kind).start()
         except Exception:
             log.exception("%s failed", kind)
             memo[kind] = (now.date(), time.monotonic() + float(s["retry_minutes"]) * 60)
+
+
+def _attempt(B, cfg, now, memo, kind, fn, w):
+    res = None
+    try:
+        res = fn(B, cfg, now, send_at=w[0], latest=w[1])
+    except Exception:
+        log.exception("%s failed", kind)
+    if res not in ("sent", "done"):
+        memo[kind] = (now.date(), time.monotonic() + float(settings(cfg)["retry_minutes"]) * 60)

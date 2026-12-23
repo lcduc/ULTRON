@@ -25,6 +25,7 @@ import os
 import re
 import sys
 import tempfile
+import threading
 import time
 import unicodedata
 import uuid
@@ -978,9 +979,33 @@ def make_audio(cfg, mode, data, day, picks, no_audio=False):
         return text, None
 
 
+def prepare_lead(cfg) -> timedelta:
+    """How long before its time a push with a voice clip (evening, Angelus) is prepared."""
+    return timedelta(minutes=float(cfg.get("prepare_minutes", 15)))
+
+
+def wait_until(at, latest) -> bool:
+    """Sleeps until `at` (returns at once if it has passed). False if it is already past `latest`, e.g. the PC
+    slept in between: the prepared push is then too old to send."""
+    while True:
+        now = datetime.now(at.tzinfo)
+        if now >= at:
+            return now <= latest
+        time.sleep(min((at - now).total_seconds(), 30))
+
+
+def model_wait(minutes, send_at) -> float:
+    """model_wait_minutes, shortened so that a dead model cannot delay a push prepared early: the last model
+    call (up to 3 minutes) and the clip still fit before send_at. Unchanged when already (nearly) late."""
+    left = (send_at - datetime.now(send_at.tzinfo)).total_seconds() / 60 if send_at else 0
+    return min(float(minutes), left - 5) if left > 5 else float(minutes)
+
+
 def run(mode=None, dry_run=False, no_model=False, fixture=None, chat=False, show_chat=False, raw=False,
-        now=None, state_path=None, no_audio=False, show_facts=False):
+        now=None, state_path=None, no_audio=False, show_facts=False, send_at=None):
+    """send_at: prepare everything now, clip included, but hold the push (and its chat) until then."""
     cfg = load_config()
+    cfg["model_wait_minutes"] = model_wait(cfg.get("model_wait_minutes", 30), send_at)
     tz = ZoneInfo(cfg["timezone"])
     now = now or datetime.now(tz)
     today = now.date()
@@ -1037,8 +1062,14 @@ def run(mode=None, dry_run=False, no_model=False, fixture=None, chat=False, show
     save_state(state_path, state)
     # A real run always saves the chat; a dry run or a fixture run only when asked with --chat.
     cid = ""
-    if (chat or (not dry_run and not fixture)) and os.environ.get("ULTRON_API_KEY"):
-        cid = make_chat(cfg, mode, today, render_chat(mode, day, data, failed, picks, cfg), test=dry_run or bool(fixture))
+
+    def save_chat():
+        if (chat or (not dry_run and not fixture)) and os.environ.get("ULTRON_API_KEY"):
+            return make_chat(cfg, mode, today, render_chat(mode, day, data, failed, picks, cfg), test=dry_run or bool(fixture))
+        return ""
+
+    if send_at is None:
+        cid = save_chat()
     script_text, mp3 = make_audio(cfg, mode, data, day, picks, no_audio)
     if dry_run:
         if script_text:
@@ -1063,7 +1094,32 @@ def run(mode=None, dry_run=False, no_model=False, fixture=None, chat=False, show
         except Exception as e:
             log.warning("could not save the clip (%s)", cut(e, 120))
     attach = mp3 if spoken.settings(cfg)["attach_to_push"] else None
-    send(cfg, title, body, attach, f"evening-{day.isoformat()}.mp3")
+    filename = f"evening-{day.isoformat()}.mp3"
+    if send_at is None:
+        send(cfg, title, body, attach, filename)
+        return
+    log.info("%s briefing ready; sending at %s", mode, send_at.strftime("%H:%M"))
+    if not wait_until(send_at, send_at + timedelta(hours=float(cfg.get("late_grace_hours", LATE_GRACE_HOURS)))):
+        log.warning("%s briefing too old to send (was the PC asleep?); dropped", mode)
+        return
+    # The chat marks the briefing as sent (already_sent), so it is saved only now: a restart while waiting
+    # prepares the briefing again instead of skipping it.
+    try:
+        send(cfg, title, body, attach, filename)
+    finally:
+        save_chat()
+
+
+def run_scheduled(mode, send_at=None):
+    try:
+        run(mode, send_at=send_at)
+    except Exception:
+        log.exception("%s briefing failed", mode)
+
+
+def time_today(cfg, mode, now):
+    h, m = map(int, cfg["times"][mode].split(":"))
+    return now.replace(hour=h, minute=m, second=0, microsecond=0)
 
 
 def due(cfg, mode, now, done):
@@ -1072,10 +1128,10 @@ def due(cfg, mode, now, done):
         return False
     if now.strftime("%A") in (cfg.get("quiet_days") or []):
         return False
-    h, m = map(int, t.split(":"))
-    at = now.replace(hour=h, minute=m, second=0, microsecond=0)
+    at = time_today(cfg, mode, now)
+    lead = prepare_lead(cfg) if mode == "evening" else timedelta(0)
     grace = float(cfg.get("late_grace_hours", LATE_GRACE_HOURS))
-    return at <= now < at + timedelta(hours=grace) and done.get(mode) != now.date()
+    return at - lead <= now < at + timedelta(hours=grace) and done.get(mode) != now.date()
 
 
 def scheduler():
@@ -1086,7 +1142,7 @@ def scheduler():
     memo = {}  # catholic / bible pushes: what was done today
     log.info("scheduler started")
     try:
-        voice.start(lambda: load_config()["timezone"], load_config)
+        voice.start(load_config)
     except Exception as e:
         log.warning("voice server not started (%s)", cut(e, 120))
     if os.environ.get("ULTRON_API_KEY"):
@@ -1103,10 +1159,11 @@ def scheduler():
                         log.info("%s briefing already sent today (its chat exists); skipped", mode)
                         continue
                     log.info("running %s briefing", mode)
-                    try:
-                        run(mode)
-                    except Exception:
-                        log.exception("%s briefing failed", mode)
+                    if mode == "evening":  # prepared early, sent on the minute; a thread keeps this loop running
+                        threading.Thread(target=run_scheduled, args=(mode, time_today(cfg, mode, now)),
+                                         daemon=True, name=mode).start()
+                    else:
+                        run_scheduled(mode)
             rs = reminders.settings(cfg)
             if rs["enabled"] and time.monotonic() - last_reminders >= float(rs["check_minutes"]) * 60:
                 last_reminders = time.monotonic()
