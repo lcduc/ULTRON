@@ -1,9 +1,9 @@
 model_list:
   # All three names use the same loaded model (`ultron` on the model server:
-  # Qwen3.6-35B-A3B), so switching between them never swaps models. They differ
+  # Gemma 4 26B-A4B), so switching between them never swaps models. They differ
   # only in these settings and in their Open WebUI prompts and tools.
 
-  # Chat and voice: thinking off, Qwen's non-thinking samplers (server defaults).
+  # Chat and voice: thinking off, Gemma's recommended samplers (server defaults).
   - model_name: ultron
     litellm_params:
       model: openai/ultron
@@ -13,7 +13,7 @@ model_list:
         chat_template_kwargs:
           enable_thinking: false
 
-  # Same model with step-by-step reasoning on, and Qwen's thinking samplers.
+  # Same model with step-by-step reasoning on (Gemma uses the same samplers for both).
   - model_name: ultron-think
     litellm_params:
       model: openai/ultron
@@ -21,9 +21,9 @@ model_list:
       api_key: os.environ/LLAMA_API_KEY
       temperature: 1.0
       top_p: 0.95
-      presence_penalty: 1.5
+      presence_penalty: 0.0
       extra_body:
-        top_k: 20
+        top_k: 64
         chat_template_kwargs:
           enable_thinking: true
 

@@ -10,7 +10,7 @@ Project page: [docs/index.html](docs/index.html) (also published with GitHub Pag
 
 ## What it does
 
-- **Chat with one local model.** Qwen3.6-35B-A3B (MoE, 3B active) with vision and MTP speculative decoding, about 55 tok/s on an RTX 3060 12 GB. It is loaded at startup and never swapped. A thinking mode and an agent mode use the same loaded model.
+- **Chat with one local model.** Gemma 4 26B-A4B (MoE, 4B active) with vision and MTP speculative decoding, about 45 tok/s on an RTX 3060 12 GB. It is loaded at startup and never swapped. A thinking mode and an agent mode use the same loaded model.
 - **Butler persona.** Ultron answers as a polite butler in every chat.
 - **Voice calls.** Hands-free talk with spoken answers, about 4.5 s from the end of your sentence to the first spoken reply. Speech-to-text (Whisper) and text-to-speech (Kokoro) run on the CPU, so they take no VRAM.
 - **Google Calendar, Tasks and Gmail.** Read and add events, keep a to-do list, search and read mail, and draft replies. It cannot send or delete mail.
@@ -27,7 +27,7 @@ Project page: [docs/index.html](docs/index.html) (also published with GitHub Pag
 flowchart LR
     Dev["Phone / browser"] -->|Tailscale HTTPS| OW["Open WebUI :3000"]
     OW --> LL["LiteLLM gateway :4000"]
-    LL --> LS["llama-server :8080<br/>Qwen3.6-35B-A3B"]
+    LL --> LS["llama-server :8080<br/>Gemma 4 26B-A4B"]
     OW --> Voice["Voice: Whisper + Kokoro (CPU)"]
     OW --> MCP["calendar-mcp<br/>Calendar, Tasks, Gmail"]
     OW --> Search["SearXNG"]
@@ -98,17 +98,19 @@ The model server runs in router mode (`scripts/models.ini`) with one preset, `ul
 
 | Name in the picker | Model | Measured here |
 |---|---|---|
-| `ultron` | Qwen3.6-35B-A3B (MoE, 3B active), Q4_K_M with MTP, 49k context, thinking off | ~52–57 tok/s with MTP (44 without), ~11.1–11.3 GB of 12 GB VRAM, ~14 GB RAM, ~25–35 s to load |
+| `ultron` | Gemma 4 26B-A4B (MoE, 4B active), Q4_K_M with MTP, 49k context, thinking off | ~45 tok/s with MTP, ~11 GB of 12 GB VRAM, ~12 GB RAM, ~30–45 s to load |
 | `ultron-think` | Same model with thinking on (temp 1.0, top-p 0.95) | Same speed; extra reasoning tokens per answer |
 | `ultron-agent` | Same model, thinking off, presence penalty 0, 900 s timeout | Same speed; used with the terminal |
 
-The model is `unsloth/Qwen3.6-35B-A3B-MTP-GGUF` (`models/Qwen3.6-35B-A3B-UD-Q4_K_M-MTP.gguf`, vision file `models/mmproj-Qwen3.6-35B-A3B-F16.gguf`). The preset uses `n-cpu-moe 28`, ubatch 1024 / batch 2048, MTP speculative decoding (`draft-mtp`, n-max 2) and the Qwen non-thinking samplers (temp 0.7, top-p 0.8, top-k 20, presence penalty 1.5). The per-name settings are in `compose/litellm-config.yaml`.
+The model is `unsloth/gemma-4-26B-A4B-it-GGUF` (`models/gemma-4-26B-A4B-it-UD-Q4_K_M.gguf`, vision file `models/mmproj-gemma-4-26B-A4B-it-F16.gguf`, MTP drafter `models/mtp-gemma-4-26B-A4B-it.gguf`). The preset uses `n-cpu-moe 21`, ubatch 1024 / batch 2048, MTP speculative decoding (`draft-mtp`, n-max 2) and Gemma's recommended samplers (temp 1.0, top-p 0.95, top-k 64). The per-name settings are in `compose/litellm-config.yaml`.
+
+It replaced Qwen3.6-35B-A3B on 2026-12-29: 48/48 against 45/48 on a tool test with the real prompt and tools, and about 2 GB more free RAM, for about 20% lower speed and slower long uncached prompts (30k tokens: 50 s against 29 s). Details: `logs/gemma-switch.md`. The Qwen files are still in `models/`, and its preset is kept as a comment in `scripts/models.ini` with the steps to switch back.
 
 The old Gemma 12B and Qwen Heretic models and their presets were deleted to free disk (about 27 GB). Stage logs: `logs/one-model-stage1.md`, `logs/one-model-stage2.md`.
 
-Measured on 2026-11-22: time to first token for a one-line chat 0.33 s cached, 1.38 s uncached; voice model-to-first-sentence median 0.76 s; a cold 3k-token prompt takes 6-8 s; the agent test T4 passed in 5 rounds (~15 s). Memory-mapped loading was tried and rejected (44 tok/s, less free RAM).
+Measured on 2026-12-29: time to first token for a one-line chat 0.30 s cached, 3.8 s uncached; the one-line chat prompt is 3,884 tokens with all tools; the agent test T4 passed twice in 5 rounds (~19 s). Memory-mapped loading was tried with Qwen and rejected (44 tok/s, less free RAM).
 
-Open items: free RAM with the full stack is slightly under the 4 GB target; the one-line chat prompt is 4,945 tokens with all tools (Qwen's tokenizer counts more than Gemma's); the briefing news section once returned "no results" (a search-side problem, not the model).
+Open items: free RAM with the full stack is still around or slightly under the 4 GB target; the ComfyUI agent tasks (T1-T3) have not been rerun with Gemma; the briefing news section once returned "no results" (a search-side problem, not the model).
 
 Test scripts: `scripts/test-tools.ps1`, `scripts/test-modes.ps1`, `scripts/test-refusals.ps1`, `scripts/bench-agent-model.ps1`.
 
